@@ -8,8 +8,10 @@ evaluates them, and returns one deterministic JSON answer within the 8 second li
 
 | | |
 |---|---|
-| Live service | <https://night-watch-production-24c3d681.up.railway.app> (the bare URL opens the API reference) |
-| API reference | <https://night-watch-production-24c3d681.up.railway.app/docs>: every event schema, a sample night to send from the browser, every error code |
+| Base URL | <https://night-watch-production-24c3d681.up.railway.app> (opening it in a browser shows the API reference) |
+| Grader endpoints | `GET /health` and `POST /decide`. Every event type goes to `POST /decide`. |
+| Documentation only | `GET /docs` (interactive reference) and `GET /docs-json` (OpenAPI 3.0). The grader never needs them. |
+| API reference | <https://night-watch-production-24c3d681.up.railway.app/docs>: every event schema, a sample night you can send from the browser, every error code |
 | Results | Organisers' Night 0: 40 of 40 checks on the live URL. 60 of 60 randomized nights match an independent reference model. |
 | Stack | Node.js 24, TypeScript, NestJS 12, Zod 4, Vitest. No database, no AI model at request time. |
 
