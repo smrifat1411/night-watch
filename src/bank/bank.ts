@@ -1,4 +1,6 @@
+import { Logger } from '@nestjs/common';
 import { MONEY_IN, type EventOf, type NightEvent } from '../decide/event.schema.js';
+import { compile, evaluate, factsFor, type CompiledRuleset, type Ruleset } from '../rules/index.js';
 
 export interface Reply {
   status: number;
@@ -8,6 +10,8 @@ export interface Reply {
 type Config = EventOf<'SESSION_START'>['config'];
 type MoneyEvent = Extract<NightEvent, { amount: number }>;
 type Decision = 'APPROVE' | 'HOLD' | 'DECLINE';
+
+const logger = new Logger('Bank');
 
 interface Hold {
   account: string;
@@ -25,9 +29,8 @@ export class Bank {
   private readonly frozen = new Set<string>();
   private readonly openHolds = new Map<number, Hold>();
   private readonly holdsPerHour = new Map<string, number>();
-  private readonly processed = new Map<number, NightEvent>();
-  private readonly fraudPayees = new Set<string>();
-  private ruleset: Record<string, unknown> | undefined;
+  private readonly history: NightEvent[] = []; // RL §1.6: every processed event, in seq order, whatever its decision
+  private ruleset: CompiledRuleset = { version: '', default: { decision: 'APPROVE', reason: 'NONE' }, rules: [], skipped: [] };
 
   constructor(private readonly config: Config) {
     this.balances = new Map(config.accounts.map((a) => [a.account_id, a.balance]));
@@ -42,16 +45,15 @@ export class Bank {
   /** Applies one valid, new event of this night, in seq order, and returns its response. */
   process(event: NightEvent): Reply {
     const reply = this.apply(event);
-    this.processed.set(event.seq, event);
+    this.history.push(event);
     return reply;
   }
 
   private apply(event: NightEvent): Reply {
     switch (event.type) {
       case 'SESSION_START':
-        return this.load(event.config.rules);
       case 'RULES_UPDATE':
-        return this.load(event.rules);
+        return this.load(event.type === 'SESSION_START' ? event.config.rules : event.rules, event.type);
       case 'ANALYST_VERDICT':
         this.verdict(event);
         return ACK;
@@ -67,9 +69,18 @@ export class Bank {
     }
   }
 
-  // ponytail: stores the raw ruleset and answers its default until the rule engine lands (RL §1.8 failure path too).
-  private load(ruleset: Record<string, unknown>): Reply {
-    this.ruleset = ruleset;
+  /** RL §1.8. A rule whose text cannot be read is skipped rather than failing the whole ruleset: the expected answer is always the ACK. */
+  private load(ruleset: Record<string, unknown>, type: 'SESSION_START' | 'RULES_UPDATE'): Reply {
+    try {
+      this.ruleset = compile(ruleset as unknown as Ruleset);
+    } catch (err) {
+      // A failed SESSION_START leaves the night with "no rules": every event gets the ruleset's default.
+      // A failed RULES_UPDATE keeps the previous ruleset.
+      if (type === 'SESSION_START' && ruleset.default) this.ruleset.default = ruleset.default as Ruleset['default'];
+      logger.warn({ message: 'ruleset not compiled', type, err });
+      return { status: 422, body: { error: 'COMPILATION_FAILED' } };
+    }
+    if (this.ruleset.skipped.length) logger.warn({ message: 'rule texts not read', version: this.ruleset.version, ids: this.ruleset.skipped });
     return ACK;
   }
 
@@ -81,8 +92,7 @@ export class Bank {
       if (event.verdict === 'FRAUD') this.credit(hold.account, hold.amount); // released
       else if (hold.creditTo) this.credit(hold.creditTo, hold.amount); // captured: the reserve already left the sender
     }
-    const ref = this.processed.get(event.ref_seq);
-    if (event.verdict === 'FRAUD' && ref?.type === 'TRANSFER') this.fraudPayees.add(ref.counterparty.account_id);
+    // A FRAUD verdict's confirmed-fraud payee is read from the history by the rule engine (counterparty.confirmed_fraud).
   }
 
   /** PS §10.2 steps 1–7. */
@@ -105,9 +115,10 @@ export class Bank {
     if (this.frozen.has(account)) return answer('DECLINE', ['ACCOUNT_FROZEN']);
     if (this.balances.get(account)! < event.amount) return answer('DECLINE', ['INSUFFICIENT_FUNDS']);
 
-    const rules = this.evaluate();
+    const facts = factsFor(this.ruleset, event, { events: this.history, balance: this.balances.get(account)! });
+    const rules = evaluate(this.ruleset, event, facts);
     let decision = rules.decision;
-    let reasons = rules.reasons;
+    let reasons: string[] = rules.reasons;
     const hour = event.ts.slice(0, 13); // ts is Dhaka time (+06:00), so YYYY-MM-DDTHH is the Dhaka hour
     const held = this.holdsPerHour.get(hour) ?? 0;
     if (decision === 'HOLD' && held >= this.config.hold_capacity_per_hour) {
@@ -126,18 +137,7 @@ export class Bank {
       this.openHolds.set(event.seq, { account, amount: event.amount, creditTo });
       this.holdsPerHour.set(hour, held + 1);
     }
-    return answer(decision, reasons, { matched_rules: rules.matched, actions, facts: rules.facts });
-  }
-
-  private evaluate(): { decision: Decision; reasons: string[]; matched: string[]; freeze: boolean; facts: object } {
-    const fallback = this.ruleset?.default as { decision: Decision; reason: string } | undefined;
-    return {
-      decision: fallback?.decision ?? 'APPROVE',
-      reasons: [fallback?.reason ?? 'NONE'],
-      matched: [],
-      freeze: false,
-      facts: {},
-    };
+    return answer(decision, reasons, { matched_rules: rules.matched, actions, facts });
   }
 
   private credit(account: string, amount: number): void {
