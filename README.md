@@ -1,22 +1,37 @@
 # Night Watch
 
-Night Watch is a real-time fraud decision service for the simulated Byte City Bank, built for Mission 01 of the
-RUET CSE Fest 2K27 AI Hackathon. A grader streams the events of many simulated banking nights to `POST /decide`. For
-each event the service puts it in its place in its night (events can arrive out of order, twice, or never), keeps that
-night's balances, holds, freezes and history, compiles the night's fraud rules from plain English into exact rules,
-evaluates them, and returns one deterministic JSON answer within the 8 second limit.
+Real-time fraud decision API for the simulated Byte City Bank, built for Mission 01 of the RUET CSE Fest 2K27 AI
+Hackathon.
+
+A grader streams the events of many simulated banking nights to `POST /decide`. For each event the service puts it in
+its place in its night (events can arrive out of order, twice, or never), keeps that night's balances, holds, freezes
+and history, compiles the night's fraud rules from plain English into exact rules, evaluates them, and returns one
+deterministic JSON answer within the 8 second limit.
+
+## Links
+
+| What | URL | For |
+|------|-----|-----|
+| Base URL (the one submitted) | <https://night-watch-production-24c3d681.up.railway.app> | The grader. In a browser it redirects to the API reference. |
+| Health check | `GET` <https://night-watch-production-24c3d681.up.railway.app/health> | The grader. Answers `200 {"status":"ok"}`. |
+| Decision endpoint | `POST` <https://night-watch-production-24c3d681.up.railway.app/decide> | The grader. One event per request; every event type uses this route. |
+| API reference | <https://night-watch-production-24c3d681.up.railway.app/docs> | People. Every event schema, a sample night to send from the browser, every error code. |
+| OpenAPI 3.0 document | <https://night-watch-production-24c3d681.up.railway.app/docs-json> | Tools: Postman, Insomnia, code generators. |
+| Source | <https://github.com/smrifat1411/night-watch> | This repository. |
+
+## At a glance
 
 | | |
 |---|---|
-| Base URL | <https://night-watch-production-24c3d681.up.railway.app> (opening it in a browser shows the API reference) |
-| Grader endpoints | `GET /health` and `POST /decide`. Every event type goes to `POST /decide`. |
-| Documentation only | `GET /docs` (interactive reference) and `GET /docs-json` (OpenAPI 3.0). The grader never needs them. |
-| API reference | <https://night-watch-production-24c3d681.up.railway.app/docs>: every event schema, a sample night you can send from the browser, every error code |
 | Results | Organisers' Night 0: 40 of 40 checks on the live URL. 60 of 60 randomized nights match an independent reference model. |
 | Stack | Node.js 24, TypeScript, NestJS 12, Zod 4, Vitest. No database, no AI model at request time. |
+| Hosting | Railway, one always-on instance in Singapore, journal on a persistent volume. |
 
-[Quick start](#quick-start) · [API](#api) · [How it works](#how-it-works) · [Testing](#testing) ·
-[Deployment](#deployment) · [Known limitations](#known-limitations) · [Architecture in depth](docs/architecture.md)
+## Contents
+
+[Quick start](#quick-start) · [API](#api) · [How it works](#how-it-works) · [Documentation](#documentation) ·
+[Testing](#testing) · [Tech stack](#tech-stack) · [Project layout](#project-layout) · [Deployment](#deployment) ·
+[Known limitations](#known-limitations) · [Team](#team) · [AI tools used](#ai-tools-used) · [Credits](#credits)
 
 ## Quick start
 
@@ -166,7 +181,19 @@ sequenceDiagram
     N-->>G: 200, the stored response for seq 3, nothing recomputed or journaled
 ```
 
-See [docs/architecture.md](docs/architecture.md) and the decision records:
+More detail, including a gap give-up sequence and the money-event state diagram, is in
+[docs/architecture.md](docs/architecture.md).
+
+## Documentation
+
+| Document | What it covers |
+|----------|----------------|
+| [Architecture](docs/architecture.md) | Goals, the container view, the life of a request, sequencing, the decision pipeline, the money states, the API reference, deployment, risks |
+| [Decision records](docs/adr/) | One short record per design decision, citing the problem statement |
+| [Testing](docs/testing.md) | Every test layer, how to run it, and the measured results |
+| [API reference](https://night-watch-production-24c3d681.up.railway.app/docs) | The live, interactive contract: schemas, examples, error codes |
+
+Decision records:
 
 - [ADR 0001](docs/adr/0001-deterministic-rule-compiler.md): rules are compiled by a hand-written parser, with no model calls at request time
 - [ADR 0002](docs/adr/0002-single-instance-in-memory-journal.md): one instance, in-memory state, append-only journal
