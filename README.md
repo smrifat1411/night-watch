@@ -3,10 +3,9 @@
 Real-time fraud decision API for the simulated Byte City Bank, built for Mission 01 of the RUET CSE Fest 2K27 AI
 Hackathon.
 
-A grader streams the events of many simulated banking nights to `POST /decide`. For each event the service puts it in
-its place in its night (events can arrive out of order, twice, or never), keeps that night's balances, holds, freezes
-and history, compiles the night's fraud rules from plain English into exact rules, evaluates them, and returns one
-deterministic JSON answer within the 8 second limit.
+A grader streams the events of many simulated banking nights to `POST /decide`. Events can arrive out of order, twice,
+or never. For each one the service keeps that night's balances, holds, freezes and history, applies the night's fraud
+rules (compiled from plain English), and returns one deterministic JSON answer within the 8 second limit.
 
 ## Links
 
@@ -24,33 +23,83 @@ deterministic JSON answer within the 8 second limit.
 | | |
 |---|---|
 | Results | Organisers' Night 0: 40 of 40 checks on the live URL. 60 of 60 randomized nights match an independent reference model. |
-| Stack | Node.js 24, TypeScript, NestJS 12, Zod 4, Vitest. No database, no AI model at request time. |
+| Stack | Node.js 24, TypeScript, NestJS 12, Zod 4, Vitest. No database. |
 | Hosting | Railway, one always-on instance in Singapore, journal on a persistent volume. |
 
 ## Contents
 
-[Quick start](#quick-start) · [API](#api) · [How it works](#how-it-works) · [Documentation](#documentation) ·
-[Testing](#testing) · [Tech stack](#tech-stack) · [Project layout](#project-layout) · [Deployment](#deployment) ·
-[Known limitations](#known-limitations) · [Team](#team) · [AI tools used](#ai-tools-used) · [Credits](#credits)
+[How it works](#how-it-works) · [API](#api) · [Testing](#testing) · [Known limitations](#known-limitations) · [Documentation](#documentation) ·
+[Quick start](#quick-start) · [Tech stack](#tech-stack) · [Project layout](#project-layout) · [Deployment](#deployment) · [Team](#team) · [AI tools used](#ai-tools-used) · [Credits](#credits)
 
-## Quick start
+## How it works
 
-Requires Node.js 24 and npm.
-
-```bash
-npm ci
-npm run build
-npm run start:prod
+```mermaid
+---
+title: "Container view: the Night Watch service and its neighbours"
+---
+flowchart LR
+    grader(["Grader<br/>external system<br/>plays simulated nights over HTTPS"])
+    reader(["Developer or judge<br/>person with a browser<br/>reads and tries the API"])
+    cdn(["jsDelivr CDN<br/>external system<br/>serves the Scalar UI script"])
+    volume[("Journal<br/>Railway volume at /data<br/>one JSONL file per night")]
+    subgraph app["Night Watch: one Node.js 24 process, NestJS 12, on Railway"]
+        health["health<br/>Nest controller<br/>liveness answer"]
+        docs["API reference<br/>@nestjs/swagger and Scalar<br/>OpenAPI document and the /docs page"]
+        decide["decide<br/>Nest controller and Zod schemas<br/>parse, validate, error codes"]
+        night["night<br/>Nest service<br/>session store, sequencer, gap timer, journal"]
+        bank["bank<br/>TypeScript class, one per night<br/>ledger, decision pipeline, verdicts"]
+        rules["rules<br/>TypeScript functions<br/>compiler, evaluator, facts and features"]
+    end
+    grader -->|"GET /health"| health
+    grader -->|"POST /decide with one JSON event"| decide
+    reader -->|"GET /docs and GET /docs-json"| docs
+    reader -->|"loads the reference UI script"| cdn
+    decide -->|"submits the validated event"| night
+    night -->|"applies the event at its turn"| bank
+    bank -->|"compiles rulesets, evaluates the live ruleset"| rules
+    night -->|"appends each input before the reply"| volume
+    volume -.->|"replayed once at boot"| night
 ```
 
-The service listens on `http://localhost:3000`. Check it with `curl localhost:3000/health`.
+1. `decide` reads the body as text, parses it, and validates it with one Zod schema per event type.
+2. The per-night sequencer processes events in `seq` order, holds early arrivals until their turn, replays the stored
+   answer to duplicates, and gives up a missing seq after the night's `gap_timeout_ms`.
+3. Rulesets are compiled from English by a hand-written parser driven by the Rule Language keyword table. The problem
+   statement allows a parser or a model. We chose a parser: every rule text has one meaning, and a parser reads it the
+   same way each time without a network call ([ADR 0001](docs/adr/0001-deterministic-rule-compiler.md)).
+4. Money events run through the bank's decision pipeline: credit, frozen check, funds check, rules, hold capacity, freeze.
+5. Every state change is appended to a per-night journal before the reply, so a restart replays to the same state.
 
-| Variable      | Default | Purpose |
-|---------------|---------|---------|
-| `PORT`        | `3000`  | HTTP port. |
-| `JOURNAL_DIR` | unset   | Directory for the per-night journal (one JSONL file per night). When unset, nothing is written to disk and a restart loses every open night. Production sets it to `/data`. |
+The hard part is order. This is how one night handles an early event and a duplicate:
 
-For development, `npm run start:dev` rebuilds and restarts on every change.
+```mermaid
+---
+title: "Runtime view: an out-of-order wave and a duplicate in one night"
+---
+sequenceDiagram
+    participant G as Grader
+    participant N as night sequencer
+    participant J as Journal
+    participant B as bank pipeline
+    Note over N: head is 3
+    G->>N: POST seq 4
+    Note over N: 4 is ahead of head. Buffer it, keep the request open, timer due at arrival of 4 + 1500 ms
+    G->>N: POST seq 3, about 50 ms later
+    N->>J: append 3
+    N->>B: process 3
+    B-->>N: response for 3
+    N-->>G: 200, response for seq 3
+    N->>J: append 4
+    N->>B: process 4 from the buffer
+    B-->>N: response for 4
+    N-->>G: 200, response for seq 4
+    Note over N: head is 5, buffer empty, timer cleared
+    G->>N: POST seq 3 again, same payload
+    N-->>G: 200, the stored response for seq 3, nothing recomputed or journaled
+```
+
+More detail, including a gap give-up sequence and the money-event state diagram, is in
+[docs/architecture.md](docs/architecture.md).
 
 ## API
 
@@ -116,73 +165,48 @@ An event that cannot be accepted gets a status and the body `{"error":"<CODE>"}`
 
 A 400 changes no state and does not take its seq's turn. A 422 does take its turn.
 
-## How it works
+## Testing
 
-```mermaid
----
-title: "Container view: the Night Watch service and its neighbours"
----
-flowchart LR
-    grader(["Grader<br/>external system<br/>plays simulated nights over HTTPS"])
-    reader(["Developer or judge<br/>person with a browser<br/>reads and tries the API"])
-    cdn(["jsDelivr CDN<br/>external system<br/>serves the Scalar UI script"])
-    volume[("Journal<br/>Railway volume at /data<br/>one JSONL file per night")]
-    subgraph app["Night Watch: one Node.js 24 process, NestJS 12, on Railway"]
-        health["health<br/>Nest controller<br/>liveness answer"]
-        docs["API reference<br/>@nestjs/swagger and Scalar<br/>OpenAPI document and the /docs page"]
-        decide["decide<br/>Nest controller and Zod schemas<br/>parse, validate, error codes"]
-        night["night<br/>Nest service<br/>session store, sequencer, gap timer, journal"]
-        bank["bank<br/>TypeScript class, one per night<br/>ledger, decision pipeline, verdicts"]
-        rules["rules<br/>TypeScript functions<br/>compiler, evaluator, facts and features"]
-    end
-    grader -->|"GET /health"| health
-    grader -->|"POST /decide with one JSON event"| decide
-    reader -->|"GET /docs and GET /docs-json"| docs
-    reader -->|"loads the reference UI script"| cdn
-    decide -->|"submits the validated event"| night
-    night -->|"applies the event at its turn"| bank
-    bank -->|"compiles rulesets, evaluates the live ruleset"| rules
-    night -->|"appends each input before the reply"| volume
-    volume -.->|"replayed once at boot"| night
+```bash
+npm run lint                       # oxlint, type-aware
+npx tsc --noEmit -p tsconfig.json  # type check
+npm test                           # unit tests (rule compiler, evaluator, features)
+npm run test:e2e                   # HTTP contract, sequencing, money pipeline, restart recovery
 ```
 
-1. `decide` reads the body as text, parses it, and validates it with one Zod schema per event type.
-2. The per-night sequencer processes events in `seq` order, holds early arrivals until their turn, replays the stored
-   answer to duplicates, and gives up a missing seq after the night's `gap_timeout_ms`.
-3. Rulesets are compiled from English by a hand-written parser driven by the Rule Language keyword table. No model is called.
-4. Money events run through the bank's decision pipeline: credit, frozen check, funds check, rules, hold capacity, freeze.
-5. Every state change is appended to a per-night journal before the reply, so a restart replays to the same state.
+CI runs the same four commands on every push and pull request to `main`. Night replays, the fuzzer and the load test
+run against a deployed service. Results measured on 10 Dec 2026:
 
-The hard part is order. Events of one night can arrive early, twice, or never; this is how one wave is handled:
+| Check | Result |
+|-------|--------|
+| Rule engine unit tests | 273 passing, including 221 rule texts in wording the compiler was not written against |
+| End-to-end tests | 47 passing |
+| Night 0, the organisers' sample night, on the live URL | 40 of 40 checks pass |
+| Trap nights, hand-written | 20 of 22 pass; 2 differ on purpose |
+| Randomized nights checked against an independent reference model | 60 of 60 pass |
+| Validation fuzzer, 1000 bodies | Every answer a status the problem statement allows, with a JSON body |
+| Load test on the live URL | 382 requests, 0 errors, p95 776 ms |
 
-```mermaid
----
-title: "Runtime view: an out-of-order wave and a duplicate in one night"
----
-sequenceDiagram
-    participant G as Grader
-    participant N as night sequencer
-    participant J as Journal
-    participant B as bank pipeline
-    Note over N: head is 3
-    G->>N: POST seq 4
-    Note over N: 4 is ahead of head. Buffer it, keep the request open, timer due at arrival of 4 + 1500 ms
-    G->>N: POST seq 3, about 50 ms later
-    N->>J: append 3
-    N->>B: process 3
-    B-->>N: response for 3
-    N-->>G: 200, response for seq 3
-    N->>J: append 4
-    N->>B: process 4 from the buffer
-    B-->>N: response for 4
-    N-->>G: 200, response for seq 4
-    Note over N: head is 5, buffer empty, timer cleared
-    G->>N: POST seq 3 again, same payload
-    N-->>G: 200, the stored response for seq 3, nothing recomputed or journaled
-```
+[docs/testing.md](docs/testing.md) explains how to run each check and why two trap nights differ.
 
-More detail, including a gap give-up sequence and the money-event state diagram, is in
-[docs/architecture.md](docs/architecture.md).
+## Known limitations
+
+- One instance by design. A night's state, its waiting requests and its gap timer live in one process, and the
+  Railway volume allows one replica. Scaling out would mean partitioning by `session_id`
+  ([architecture](docs/architecture.md#scaling-beyond-one-instance-not-built)); it is not built.
+- State is in memory, made durable by a journal on one volume. A restart replays the journal, but requests open at
+  that moment are lost, and a redeploy has a few seconds of downtime. Losing the volume loses every open night.
+- The journal is written without an fsync per line. It survives a process crash, not a host crash.
+- The compiler reads the wording of the Rule Language (§1.7 conventions, §2 keyword table). A rule text outside that
+  wording is skipped rather than guessed: the rest of the ruleset still runs, and that rule never matches.
+- A night is removed 6 hours after its `SESSION_END`. A night that never gets `SESSION_END` is never removed: it
+  stays in memory and on the volume, and a restart loads it again.
+- Duplicates compare without `received_at`, so two copies that differ only there count as the same event
+  ([ADR 0004](docs/adr/0004-duplicate-replay.md)).
+- How several matched rules combine is our reading of the pack, not a confirmed rule
+  ([ADR 0005](docs/adr/0005-combining-matched-rules.md)).
+- The API reference page at `/docs` loads its UI script from a CDN (jsDelivr). Without that CDN the page is blank;
+  `/docs-json` and the API itself do not depend on it.
 
 ## Documentation
 
@@ -190,7 +214,7 @@ More detail, including a gap give-up sequence and the money-event state diagram,
 |----------|----------------|
 | [Architecture](docs/architecture.md) | Goals, the container view, the life of a request, sequencing, the decision pipeline, the money states, the API reference, deployment, risks |
 | [Decision records](docs/adr/) | One short record per design decision, citing the problem statement |
-| [Testing](docs/testing.md) | Every test layer, how to run it, and the measured results |
+| [Testing](docs/testing.md) | Test layers and how to run them, with measured results |
 | [API reference](https://night-watch-production-24c3d681.up.railway.app/docs) | The live, interactive contract: schemas, examples, error codes |
 
 Decision records:
@@ -203,29 +227,24 @@ Decision records:
 - [ADR 0006](docs/adr/0006-validation-order.md): validation order: each defect reaches its own check first
 - [ADR 0007](docs/adr/0007-raw-body-json-parsing.md): `/decide` reads the body as text and parses the JSON itself
 
-## Testing
+## Quick start
+
+Requires Node.js 24 and npm.
 
 ```bash
-npm run lint                       # oxlint, type-aware
-npx tsc --noEmit -p tsconfig.json  # type check
-npm test                           # unit tests (rule compiler, evaluator, features)
-npm run test:e2e                   # HTTP contract, sequencing, money pipeline, restart recovery
+npm ci
+npm run build
+npm run start:prod
 ```
 
-CI runs the same four commands on every push and pull request to `main`. Night replays, the fuzzer and the load test
-run against a deployed service. Latest results, measured on 10 Dec 2026:
+The service listens on `http://localhost:3000`. Check it with `curl localhost:3000/health`.
 
-| Check | Result |
-|-------|--------|
-| Rule engine unit tests | 209 passing |
-| End-to-end tests | 47 passing |
-| Night 0, the organisers' sample night, on the live URL | 40 of 40 checks pass |
-| Trap nights, hand-written | 20 of 22 pass; 2 differ on purpose |
-| Randomized nights checked against an independent reference model | 60 of 60 pass |
-| Validation fuzzer, 1000 bodies | Every answer a status the problem statement allows, with a JSON body |
-| Load test on the live URL | 382 requests, 0 errors, p95 776 ms |
+| Variable      | Default | Purpose |
+|---------------|---------|---------|
+| `PORT`        | `3000`  | HTTP port. |
+| `JOURNAL_DIR` | unset   | Directory for the per-night journal (one JSONL file per night). When unset, nothing is written to disk and a restart loses every open night. Production sets it to `/data`. |
 
-The test strategy, how to run each check and why two trap nights differ are in [docs/testing.md](docs/testing.md).
+For development, `npm run start:dev` rebuilds and restarts on every change.
 
 ## Tech stack
 
@@ -267,27 +286,7 @@ The service runs on Railway as a single instance in the Singapore region (`asia-
 - the health check is `GET /health`;
 - start command `node dist/main.js`.
 
-One instance keeps every night in one process (see [ADR 0002](docs/adr/0002-single-instance-in-memory-journal.md)).
 Deploys are manual. CI only lints, type-checks and tests; it never deploys.
-
-## Known limitations
-
-- One instance by design. A night's state, its waiting requests and its gap timer live in one process, and the
-  Railway volume allows one replica. Scaling out would mean partitioning by `session_id`
-  ([architecture](docs/architecture.md#scaling-beyond-one-instance-not-built)); it is not built.
-- State is in memory, made durable by a journal on one volume. A restart replays the journal, but requests open at
-  that moment are lost, and a redeploy has a few seconds of downtime. Losing the volume loses every open night.
-- The journal is written without an fsync per line. It survives a process crash, not a host crash.
-- The compiler reads the wording of the Rule Language (§1.7 conventions, §2 keyword table). A rule text outside that
-  wording is skipped rather than guessed: the rest of the ruleset still runs, and that rule never matches.
-- A night is removed 6 hours after its `SESSION_END`. A night that never gets `SESSION_END` is never removed: it
-  stays in memory and on the volume, and a restart loads it again.
-- Duplicates compare without `received_at`, so two copies that differ only there count as the same event
-  ([ADR 0004](docs/adr/0004-duplicate-replay.md)).
-- How several matched rules combine is our reading of the pack, not a confirmed rule
-  ([ADR 0005](docs/adr/0005-combining-matched-rules.md)).
-- The API reference page at `/docs` loads its UI script from a CDN (jsDelivr). Without that CDN the page is blank;
-  `/docs-json` and the API itself do not depend on it.
 
 ## Team
 
@@ -299,9 +298,9 @@ Deploys are manual. CI only lints, type-checks and tests; it never deploys.
 
 ## AI tools used
 
-- **Claude Code** (Anthropic), used as a coding assistant.
+- Claude Code (Anthropic), used as a coding assistant.
 
-The running service calls no AI model. Every answer comes from deterministic code.
+The running service calls no AI model; answers come from deterministic code.
 
 ## Credits
 
@@ -343,6 +342,5 @@ Platforms and projects: [Node.js](https://nodejs.org), [NestJS](https://nestjs.c
 [Express](https://expressjs.com), [Zod](https://zod.dev), [Vitest](https://vitest.dev),
 [Railway](https://railway.com) (hosting).
 
-The running service uses no external API, model or dataset. The one model used during development is listed under
-[AI tools used](#ai-tools-used). The problem statement, the Rule Language and the Night 0 practice night come from the
-RUET CSE Fest 2K27 AI Hackathon organisers.
+The running service uses no external API or dataset. The problem statement, the Rule Language and the Night 0 practice
+night come from the RUET CSE Fest 2K27 AI Hackathon organisers.

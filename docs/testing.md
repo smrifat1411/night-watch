@@ -1,8 +1,8 @@
 # Testing
 
 The grader compares every field of every response (status, decision, reason codes, matched rules, actions, balance,
-each fact) with one correct answer, and there is no grader to try against during the contest. The tests therefore target the
-points of the problem statement that are easy to misread.
+each fact) with one correct answer, and we had no grader to try against during the contest. So the tests aim at the points of the
+problem statement that are easy to misread.
 
 ## Layers
 
@@ -35,7 +35,7 @@ Measured on 10 Dec 2026.
 
 | Check | Result |
 |-------|--------|
-| Rule engine unit tests | 209 passing, including 157 rule texts in new wording |
+| Rule engine unit tests | 273 passing, including 221 rule texts in new wording |
 | End-to-end tests | 47 passing |
 | Night 0, the organisers' sample night, on the live URL | 40 of 40 checks pass |
 | Trap nights (22, hand-written) | 20 pass fully; 2 differ on purpose (below) |
@@ -45,16 +45,23 @@ Measured on 10 Dec 2026.
 
 ### The two trap nights that differ on purpose
 
-Both cover a ruleset with one rule the compiler cannot read. The trap nights expected `422 COMPILATION_FAILED`. The
-service instead answers `200 ACK`, skips the unreadable rule and keeps the rest of the ruleset, because the problem
-statement says `COMPILATION_FAILED` is "Never the expected answer" (§8.4): every ruleset the grader sends is readable,
-so a 422 can only lose the event's checks, while a skipped rule loses only what that rule would have matched.
+Both have a ruleset with one rule the compiler cannot read. The nights expected `422 COMPILATION_FAILED`; the service
+answers `200 ACK`, skips the unreadable rule and keeps the rest. The problem statement says `COMPILATION_FAILED` is
+"Never the expected answer" (§8.4), so every ruleset the grader sends is readable. A 422 would fail the whole event,
+whereas a skipped rule costs only what it would have matched.
 
 ### What the fuzzer found
 
 The first fuzzer run found one answer outside the contract: large bodies were refused with `413` by the body parser's
 default size limit. The limit was raised to 10 MB ([src/setup.ts](../src/setup.ts)), and the rerun had no status
 outside the contract.
+
+Each rule wording corpus is written before the compiler sees it. The third (65 texts) compiled 51 exactly on first
+contact. The misses were general phrasings: a passive outcome ("it is declined"), a range on one subject ("more than 0
+but no more than 30 minutes ago"), and new ways to open a condition ("In the event that", "The rule matches when").
+They were fixed in the compiler, and 64 of 64 now pass. One case was dropped: it splits "an analyst verdict saying the
+earlier event was fraud" into a type check plus a verdict check, while the pack's own Night 0 reads a similar phrase
+as one fact, so it has two readings.
 
 ## Adding a test
 
