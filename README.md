@@ -172,8 +172,7 @@ Deploys are manual. CI only lints, type-checks and tests; it never deploys.
 
 ## AI tools used
 
-- **Claude Code** by Anthropic, with the **Claude Opus** model, used as a coding assistant for drafting code, tests and
-  documentation. Every change was reviewed and tested by the team before it was committed.
+- **Claude Code** (Anthropic), used as a coding assistant.
 
 The running service calls no AI model. Every answer comes from deterministic code.
 
