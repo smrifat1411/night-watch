@@ -6,8 +6,15 @@ each event the service puts it in its place in its night (events can arrive out 
 night's balances, holds, freezes and history, compiles the night's fraud rules from plain English into exact rules,
 evaluates them, and returns one deterministic JSON answer within the 8 second limit.
 
-Live service: <https://night-watch-production-24c3d681.up.railway.app>
-API reference (try requests in the browser): <https://night-watch-production-24c3d681.up.railway.app/docs>
+| | |
+|---|---|
+| Live service | <https://night-watch-production-24c3d681.up.railway.app> (the bare URL opens the API reference) |
+| API reference | <https://night-watch-production-24c3d681.up.railway.app/docs>: every event schema, a sample night to send from the browser, every error code |
+| Results | Organisers' Night 0: 40 of 40 checks on the live URL. 60 of 60 randomized nights match an independent reference model. |
+| Stack | Node.js 24, TypeScript, NestJS 12, Zod 4, Vitest. No database, no AI model at request time. |
+
+[Quick start](#quick-start) · [API](#api) · [How it works](#how-it-works) · [Testing](#testing) ·
+[Deployment](#deployment) · [Known limitations](#known-limitations) · [Architecture in depth](docs/architecture.md)
 
 ## Quick start
 
@@ -94,12 +101,68 @@ A 400 changes no state and does not take its seq's turn. A 422 does take its tur
 
 ## How it works
 
+```mermaid
+---
+title: "Container view: the Night Watch service and its neighbours"
+---
+flowchart LR
+    grader(["Grader<br/>external system<br/>plays simulated nights over HTTPS"])
+    reader(["Developer or judge<br/>person with a browser<br/>reads and tries the API"])
+    cdn(["jsDelivr CDN<br/>external system<br/>serves the Scalar UI script"])
+    volume[("Journal<br/>Railway volume at /data<br/>one JSONL file per night")]
+    subgraph app["Night Watch: one Node.js 24 process, NestJS 12, on Railway"]
+        health["health<br/>Nest controller<br/>liveness answer"]
+        docs["API reference<br/>@nestjs/swagger and Scalar<br/>OpenAPI document and the /docs page"]
+        decide["decide<br/>Nest controller and Zod schemas<br/>parse, validate, error codes"]
+        night["night<br/>Nest service<br/>session store, sequencer, gap timer, journal"]
+        bank["bank<br/>TypeScript class, one per night<br/>ledger, decision pipeline, verdicts"]
+        rules["rules<br/>TypeScript functions<br/>compiler, evaluator, facts and features"]
+    end
+    grader -->|"GET /health"| health
+    grader -->|"POST /decide with one JSON event"| decide
+    reader -->|"GET /docs and GET /docs-json"| docs
+    reader -->|"loads the reference UI script"| cdn
+    decide -->|"submits the validated event"| night
+    night -->|"applies the event at its turn"| bank
+    bank -->|"compiles rulesets, evaluates the live ruleset"| rules
+    night -->|"appends each input before the reply"| volume
+    volume -.->|"replayed once at boot"| night
+```
+
 1. `decide` reads the body as text, parses it, and validates it with one Zod schema per event type.
 2. The per-night sequencer processes events in `seq` order, holds early arrivals until their turn, replays the stored
    answer to duplicates, and gives up a missing seq after the night's `gap_timeout_ms`.
 3. Rulesets are compiled from English by a hand-written parser driven by the Rule Language keyword table. No model is called.
 4. Money events run through the bank's decision pipeline: credit, frozen check, funds check, rules, hold capacity, freeze.
 5. Every state change is appended to a per-night journal before the reply, so a restart replays to the same state.
+
+The hard part is order. Events of one night can arrive early, twice, or never; this is how one wave is handled:
+
+```mermaid
+---
+title: "Runtime view: an out-of-order wave and a duplicate in one night"
+---
+sequenceDiagram
+    participant G as Grader
+    participant N as night sequencer
+    participant J as Journal
+    participant B as bank pipeline
+    Note over N: head is 3
+    G->>N: POST seq 4
+    Note over N: 4 is ahead of head. Buffer it, keep the request open, timer due at arrival of 4 + 1500 ms
+    G->>N: POST seq 3, about 50 ms later
+    N->>J: append 3
+    N->>B: process 3
+    B-->>N: response for 3
+    N-->>G: 200, response for seq 3
+    N->>J: append 4
+    N->>B: process 4 from the buffer
+    B-->>N: response for 4
+    N-->>G: 200, response for seq 4
+    Note over N: head is 5, buffer empty, timer cleared
+    G->>N: POST seq 3 again, same payload
+    N-->>G: 200, the stored response for seq 3, nothing recomputed or journaled
+```
 
 See [docs/architecture.md](docs/architecture.md) and the decision records:
 
