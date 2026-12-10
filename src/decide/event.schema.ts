@@ -41,7 +41,7 @@ const money = { customer, account_id: z.string(), amount };
 const event = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
   envelope.extend({ ...shape, type: z.literal(type) });
 
-const schemas = {
+export const schemas = {
   SESSION_START: event('SESSION_START', {
     config: z.object({
       night_start: timestamp,

@@ -9,6 +9,7 @@ night's balances, holds, freezes and history, compiles the night's fraud rules f
 evaluates them, and returns one deterministic JSON answer within the 8 second limit.
 
 Live service: <https://night-watch-production-24c3d681.up.railway.app>
+API reference (try requests in the browser): <https://night-watch-production-24c3d681.up.railway.app/docs>
 
 ## Quick start
 
@@ -31,12 +32,14 @@ For development, `npm run start:dev` rebuilds and restarts on every change.
 
 ## API
 
-The full contract is the problem statement (sections 5, 7 and 8). The service has two routes.
+The full contract is the problem statement (sections 5, 7 and 8). The service has two routes, plus the API reference.
 
 | Method | Path      | Answer |
 |--------|-----------|--------|
 | GET    | `/health` | `200 {"status":"ok"}` |
 | POST   | `/decide` | One event in, one JSON response out. Every event type uses this route. |
+| GET    | `/docs`   | Interactive API reference (Scalar): a schema for every event type, a sample night to send in order, every error code |
+| GET    | `/docs-json` | The OpenAPI 3.0 document, for Postman, Insomnia or code generators |
 
 ### Example
 
@@ -129,6 +132,7 @@ are in [docs/testing.md](docs/testing.md).
 | Language     | TypeScript, ES modules |
 | Framework    | NestJS 12 on Express |
 | Validation   | Zod 4 |
+| API docs     | OpenAPI 3.0 from `@nestjs/swagger`, request schemas generated from the Zod schemas, rendered by Scalar |
 | Tests        | Vitest 4, Supertest |
 | Lint, format | oxlint (type-aware), Prettier |
 | Hosting      | Railway, one instance, persistent volume |
@@ -139,6 +143,7 @@ are in [docs/testing.md](docs/testing.md).
 ```text
 src/
   main.ts, setup.ts     bootstrap, raw-text body parser, global JSON error filter
+  docs.ts               OpenAPI document and the API reference at /docs
   health/               GET /health
   decide/               POST /decide: HTTP, JSON parsing, Zod schemas, error codes
   night/                per-night store, seq ordering, gaps, duplicates, journal
@@ -185,6 +190,8 @@ Runtime dependencies:
 | `@nestjs/common`           | NestJS decorators, pipes, exceptions and the logger |
 | `@nestjs/core`             | NestJS application core and dependency injection |
 | `@nestjs/platform-express` | Express HTTP adapter for NestJS |
+| `@nestjs/swagger`          | OpenAPI document for the API reference |
+| `@scalar/nestjs-api-reference` | API reference page at `/docs` |
 | `reflect-metadata`         | Decorator metadata required by NestJS |
 | `rxjs`                     | Reactive streams library required by NestJS |
 | `zod`                      | Request schema validation |
