@@ -26,7 +26,10 @@ export function evaluate(
   const decision = combineDecision(matched, ruleset.default.decision);
   return {
     decision,
-    reasons: combineReasons(matched, ruleset.default.reason),
+    reasons: combineReasons(
+      matched.filter((r) => r.then.decision === decision),
+      ruleset.default.reason,
+    ),
     matched: matched.map((r) => r.id),
     freeze:
       decision === 'DECLINE' &&
@@ -50,7 +53,8 @@ export function combineDecision(
   );
 }
 
-/** Q-2 (a): matched reasons in evaluation order, NONE and repeats dropped, ["NONE"] if nothing is left. */
+/** Reasons of the matched rules that carry the winning decision (organisers, Discord 10 Dec), in evaluation order,
+ * NONE and repeats dropped, ["NONE"] if nothing is left. */
 export function combineReasons(
   matched: readonly CompiledRule[],
   fallback: Reason,

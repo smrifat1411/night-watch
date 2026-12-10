@@ -209,4 +209,21 @@ describe('combiners', () => {
     ]);
     expect(combineReasons([], 'NONE')).toEqual(['NONE']);
   });
+
+  it('only rules with the winning decision give reasons', () => {
+    const ruleset = {
+      version: 'v',
+      default: { decision: 'APPROVE' as const, reason: 'NONE' as const },
+      rules: [
+        rule('H', { all: [] }, 'HOLD', 'MULE_ACTIVITY'),
+        rule('D', { all: [] }, 'DECLINE', 'CARD_TESTING'),
+        rule('N', { all: [] }, 'DECLINE', 'NONE'),
+      ],
+      skipped: [],
+    };
+    const res = evaluate(ruleset, {}, {});
+    expect(res.decision).toBe('DECLINE');
+    expect(res.reasons).toEqual(['CARD_TESTING']);
+    expect(res.matched).toEqual(['H', 'D', 'N']);
+  });
 });
