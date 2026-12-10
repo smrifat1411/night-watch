@@ -1,7 +1,5 @@
 # Night Watch
 
-[![CI](https://github.com/smrifat1411/night-watch/actions/workflows/ci.yml/badge.svg)](https://github.com/smrifat1411/night-watch/actions/workflows/ci.yml)
-
 Night Watch is a real-time fraud decision service for the simulated Byte City Bank, built for Mission 01 of the
 RUET CSE Fest 2K27 AI Hackathon. A grader streams the events of many simulated banking nights to `POST /decide`. For
 each event the service puts it in its place in its night (events can arrive out of order, twice, or never), keeps that
@@ -33,6 +31,7 @@ For development, `npm run start:dev` rebuilds and restarts on every change.
 ## API
 
 The full contract is the problem statement (sections 5, 7 and 8). The service has two routes, plus the API reference.
+The base URL `/` redirects to `/docs`.
 
 | Method | Path      | Answer |
 |--------|-----------|--------|
@@ -83,13 +82,13 @@ An event that cannot be accepted gets a status and the body `{"error":"<CODE>"}`
 |--------|----------------------|------|
 | 400    | `MALFORMED_JSON`     | The body is not valid JSON, or not a JSON object. |
 | 400    | `MISSING_FIELD`      | A required field is absent, or present with the value null. |
-| 400    | `INVALID_FIELD`      | A field has the wrong type or an impossible value: non-integer or non-positive amount, unknown rail, a malformed timestamp, and so on. |
+| 400    | `INVALID_FIELD`      | A field has the wrong type or an impossible value: non-integer or non-positive amount, unknown rail, a malformed timestamp, an `account_id` that belongs to another customer, and so on. |
 | 400    | `UNKNOWN_TYPE`       | `type` is not one of the event types. |
 | 400    | `UNKNOWN_SESSION`    | The `session_id` has had no `SESSION_START`. |
 | 400    | `UNKNOWN_ACCOUNT`    | A money event's `account_id`, or the `counterparty.account_id` of an `INTERNAL` transfer, is not in `config.accounts`. |
 | 409    | `PAYLOAD_MISMATCH`   | A `seq` already received arrives with a different payload. |
 | 409    | `STALE_SEQ`          | An event arrives after the night has already moved past its `seq` without it. |
-| 422    | `COMPILATION_FAILED` | The English of a valid `SESSION_START` or `RULES_UPDATE` could not be turned into rules. |
+| 422    | `COMPILATION_FAILED` | The ruleset of a valid `SESSION_START` or `RULES_UPDATE` could not be compiled at all. A single rule text the compiler cannot read is skipped instead, and the event gets `200 ACK`. |
 
 A 400 changes no state and does not take its seq's turn. A 422 does take its turn.
 
@@ -121,8 +120,20 @@ npm test                           # unit tests (rule compiler, evaluator, featu
 npm run test:e2e                   # HTTP contract, sequencing, money pipeline, restart recovery
 ```
 
-CI runs the same four commands on every push and pull request to `main`. The test strategy and the measured results
-are in [docs/testing.md](docs/testing.md).
+CI runs the same four commands on every push and pull request to `main`. Night replays, the fuzzer and the load test
+run against a deployed service. Latest results, measured on 10 Dec 2026:
+
+| Check | Result |
+|-------|--------|
+| Rule engine unit tests | 209 passing |
+| End-to-end tests | 47 passing |
+| Night 0, the organisers' sample night, on the live URL | 40 of 40 checks pass |
+| Trap nights, hand-written | 20 of 22 pass; 2 differ on purpose |
+| Randomized nights checked against an independent reference model | 60 of 60 pass |
+| Validation fuzzer, 1000 bodies | Every answer a status the problem statement allows, with a JSON body |
+| Load test on the live URL | 382 requests, 0 errors, p95 776 ms |
+
+The test strategy, how to run each check and why two trap nights differ are in [docs/testing.md](docs/testing.md).
 
 ## Tech stack
 
@@ -166,6 +177,25 @@ The service runs on Railway as a single instance in the Singapore region (`asia-
 
 One instance keeps every night in one process (see [ADR 0002](docs/adr/0002-single-instance-in-memory-journal.md)).
 Deploys are manual. CI only lints, type-checks and tests; it never deploys.
+
+## Known limitations
+
+- One instance by design. A night's state, its waiting requests and its gap timer live in one process, and the
+  Railway volume allows one replica. Scaling out would mean partitioning by `session_id`
+  ([architecture](docs/architecture.md#scaling-beyond-one-instance-not-built)); it is not built.
+- State is in memory, made durable by a journal on one volume. A restart replays the journal, but requests open at
+  that moment are lost, and a redeploy has a few seconds of downtime. Losing the volume loses every open night.
+- The journal is written without an fsync per line. It survives a process crash, not a host crash.
+- The compiler reads the wording of the Rule Language (§1.7 conventions, §2 keyword table). A rule text outside that
+  wording is skipped rather than guessed: the rest of the ruleset still runs, and that rule never matches.
+- A night is removed 6 hours after its `SESSION_END`. A night that never gets `SESSION_END` is never removed: it
+  stays in memory and on the volume, and a restart loads it again.
+- Duplicates compare without `received_at`, so two copies that differ only there count as the same event
+  ([ADR 0004](docs/adr/0004-duplicate-replay.md)).
+- How several matched rules combine is our reading of the pack, not a confirmed rule
+  ([ADR 0005](docs/adr/0005-combining-matched-rules.md)).
+- The API reference page at `/docs` loads its UI script from a CDN (jsDelivr). Without that CDN the page is blank;
+  `/docs-json` and the API itself do not depend on it.
 
 ## Team
 

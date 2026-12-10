@@ -11,6 +11,8 @@ them. Where the pack is silent or open to more than one reading, the choice is r
 
 Stack: NestJS 12 on Node, TypeScript, ESM, Zod for validation. Deployed on Railway as one instance.
 
+## Goals
+
 Four properties shape the design:
 
 - Deterministic: the same night always gets the same answers (PS §2). No network calls are made while deciding,
@@ -19,37 +21,49 @@ Four properties shape the design:
 - Synchronous processing: an event is processed start to finish without yielding, so nothing interleaves with it.
 - Journal before reply: every state change is on disk before its answer leaves the process.
 
-## Modules
+## Context and building blocks
 
-One NestJS feature module per concern:
+One NestJS feature module per concern, under `src/`:
 
-| Module   | Responsibility |
-|----------|----------------|
-| `decide` | HTTP only. `POST /decide` with `@HttpCode(200)`. Reads the body as text and parses it itself, validates it with one Zod schema per event type, and maps each defect to its error code. A global exception filter makes every answer JSON. |
-| `night`  | Per-session store, the sequencer (order, buffering, duplicates, gap give-ups) and the journal. |
-| `bank`   | The ledger (balances, holds, freezes, hold capacity) and the PS §10.2 decision pipeline. Analyst verdicts release or capture holds and mark confirmed-fraud payees. |
-| `rules`  | Compiles the English rules into exact rules, using the RL keyword table and §1.7 conventions. Evaluates them against facts and time-window features computed from the night's history. |
+| Module   | Files | Responsibility | Spec sections |
+|----------|-------|----------------|---------------|
+| `decide` | `decide/decide.controller.ts`, `decide/event.schema.ts` | HTTP only. `POST /decide` with `@HttpCode(200)`. Reads the body as text and parses it itself, validates it with one Zod schema per event type, and maps each defect to its error code. | PS §7, §8.4 |
+| `night`  | `night/night.service.ts`, `night/journal.ts` | Per-session store, the sequencer (order, buffering, duplicates, gap give-ups), account checks and the journal. | PS §2, §6, §6.2, §8.4 |
+| `bank`   | `bank/bank.ts` | One `Bank` per night: the ledger (balances, holds, freezes, hold capacity), the live ruleset, the history and the PS §10.2 decision pipeline. Analyst verdicts release or capture holds. | PS §8.2, §10.1 to §10.4 |
+| `rules`  | `rules/compile.ts`, `rules/keywords.ts`, `rules/evaluate.ts`, `rules/facts.ts` | Compiles the English rules into exact rules, using the RL keyword table and §1.7 conventions; a rule text it cannot read is skipped. Evaluates the rules against facts and time-window features computed from the night's history. | RL §1, §2 |
+| root     | `main.ts`, `setup.ts`, `http-error.filter.ts`, `docs.ts`, `health/` | Bootstrap, the raw-text body parser, the global filter that makes every answer JSON, `GET /health`, and the API reference. | PS §5.1, §8.4 |
 
 ```mermaid
+---
+title: "Container view: the Night Watch service and its neighbours"
+---
 flowchart LR
-    grader(["Grader"])
-    volume[("Railway volume at /data<br/>one JSONL file per night")]
-    subgraph app["One Node process"]
-        health["health route"]
-        decide["decide<br/>parse, validate, error codes"]
-        night["night<br/>session store, sequencer, journal"]
-        bank["bank<br/>ledger, decision pipeline, verdicts"]
-        rules["rules<br/>compiler, evaluator, facts and features"]
+    grader(["Grader<br/>external system<br/>plays simulated nights over HTTPS"])
+    reader(["Developer or judge<br/>person with a browser<br/>reads and tries the API"])
+    cdn(["jsDelivr CDN<br/>external system<br/>serves the Scalar UI script"])
+    volume[("Journal<br/>Railway volume at /data<br/>one JSONL file per night")]
+    subgraph app["Night Watch: one Node.js 24 process, NestJS 12, on Railway"]
+        health["health<br/>Nest controller<br/>liveness answer"]
+        docs["API reference<br/>@nestjs/swagger and Scalar<br/>OpenAPI document and the /docs page"]
+        decide["decide<br/>Nest controller and Zod schemas<br/>parse, validate, error codes"]
+        night["night<br/>Nest service<br/>session store, sequencer, gap timer, journal"]
+        bank["bank<br/>TypeScript class, one per night<br/>ledger, decision pipeline, verdicts"]
+        rules["rules<br/>TypeScript functions<br/>compiler, evaluator, facts and features"]
     end
     grader -->|"GET /health"| health
-    grader -->|"POST /decide"| decide
-    decide -->|"valid event"| night
-    night -->|"rulesets, at their turn"| rules
-    night -->|"money events and verdicts, at their turn"| bank
-    bank -->|"evaluate the live ruleset"| rules
-    night -->|"append before reply"| volume
-    volume -.->|"replay at boot"| night
+    grader -->|"POST /decide with one JSON event"| decide
+    reader -->|"GET /docs and GET /docs-json"| docs
+    reader -->|"loads the reference UI script"| cdn
+    decide -->|"submits the validated event"| night
+    night -->|"applies the event at its turn"| bank
+    bank -->|"compiles rulesets, evaluates the live ruleset"| rules
+    night -->|"appends each input before the reply"| volume
+    volume -.->|"replayed once at boot"| night
 ```
+
+Legend: rounded boxes are people and external systems; rectangles are parts of the one Node process, each with its
+name, technology and responsibility; the cylinder is storage. Solid arrows are requests or writes in the direction
+shown. The dashed arrow runs only at boot.
 
 ### Life of a request
 
@@ -58,9 +72,9 @@ flowchart LR
    ([ADR 0006](adr/0006-validation-order.md)). A 400 changes no state.
 3. The sequencer either answers at once (a duplicate's stored response, a 409), processes the event now, or buffers it
    until its turn.
-4. At its turn the event is applied: a ruleset is compiled, a money event goes through the pipeline, a verdict settles
-   a hold, any other event is recorded in the history. The response is stored under the seq, the event is appended to
-   the journal, and the reply is sent.
+4. At its turn the event is appended to the journal, then applied by the night's `Bank`: a ruleset is compiled, a
+   money event goes through the pipeline, a verdict settles a hold, any other event is recorded in the history. The
+   response is stored under the seq and the reply is sent.
 
 ## Sequencing
 
@@ -86,32 +100,43 @@ buffered seq is given up together, the give-up is journaled, the buffer drains, 
 remains ([ADR 0003](adr/0003-gap-timeout-from-first-arrival.md)). A held request therefore waits about 1.6 s at most,
 well inside the limit: "Each /decide call is answered within 8 s, including events you hold back" (PS §12).
 
-An out-of-order wave: seq 4 arrives before seq 3.
+An out-of-order wave: seq 4 arrives before seq 3, then a duplicate of seq 3 arrives.
 
 ```mermaid
+---
+title: "Runtime view: an out-of-order wave and a duplicate in one night"
+---
 sequenceDiagram
     participant G as Grader
     participant N as night sequencer
-    participant B as bank pipeline
     participant J as Journal
+    participant B as bank pipeline
     Note over N: head is 3
     G->>N: POST seq 4
     Note over N: 4 is ahead of head. Buffer it, keep the request open, timer due at arrival of 4 + 1500 ms
     G->>N: POST seq 3, about 50 ms later
+    N->>J: append 3
     N->>B: process 3
     B-->>N: response for 3
-    N->>J: append 3
     N-->>G: 200, response for seq 3
+    N->>J: append 4
     N->>B: process 4 from the buffer
     B-->>N: response for 4
-    N->>J: append 4
     N-->>G: 200, response for seq 4
     Note over N: head is 5, buffer empty, timer cleared
+    G->>N: POST seq 3 again, same payload
+    N-->>G: 200, the stored response for seq 3, nothing recomputed or journaled
 ```
+
+Legend: Grader is the external system; the other participants are parts of the one process. Solid arrows are requests
+and calls, dashed arrows are replies.
 
 A gap give-up: seqs 3 and 4 never arrive, and a late copy of 3 comes after the slot was given up.
 
 ```mermaid
+---
+title: "Runtime view: a gap give-up and a late copy in one night"
+---
 sequenceDiagram
     participant G as Grader
     participant N as night sequencer
@@ -123,16 +148,18 @@ sequenceDiagram
     Note over N: buffer 6, the deadline does not move
     Note over N: t = 1500 ms, the timer fires
     N->>J: append give-up of 3 and 4
-    N->>N: process 5
     N->>J: append 5
+    N->>N: process 5
     N-->>G: 200, response for seq 5
-    N->>N: process 6
     N->>J: append 6
+    N->>N: process 6
     N-->>G: 200, response for seq 6
     Note over N: head is 7, buffer empty
     G->>N: POST late copy of seq 3, at least 4 s after the give-up
     N-->>G: 409 STALE_SEQ, nothing changes
 ```
+
+Legend: as above. The self-arrow is the night applying the event through its `Bank`.
 
 ## Decision pipeline (PS §10.2)
 
@@ -141,27 +168,62 @@ pipeline, except that steps 5 to 7 always follow step 4. Non-money events skip t
 history and answered `{"decision":"ACK","reason_codes":["NONE"],"matched_rules":[],"actions":[]}`.
 
 ```mermaid
+---
+title: "Runtime view: the decision pipeline for one money event, PS §10.2"
+---
 flowchart TD
-    start(["Valid new money event, at its turn"]) --> moneyIn{"Step 1: money coming in?"}
+    start(["Valid new money event at its turn, already journaled"]) -->|"enters the pipeline"| moneyIn{"Step 1: money coming in?"}
     moneyIn -->|yes| credit["Credit the amount<br/>APPROVE, NONE, rules not evaluated"]
     moneyIn -->|no| frozen{"Step 2: account frozen?"}
     frozen -->|yes| declineFrozen["DECLINE, ACCOUNT_FROZEN"]
     frozen -->|no| funds{"Step 3: available balance lower than amount?"}
     funds -->|yes| declineFunds["DECLINE, INSUFFICIENT_FUNDS"]
     funds -->|no| engine["Step 4: rule engine<br/>evaluate the live ruleset, combine the matched rules"]
-    engine --> capacity{"Step 5: HOLD, and this Dhaka hour's capacity used up?"}
+    engine -->|"decision, reasons, matched rules, facts"| capacity{"Step 5: HOLD, and this Dhaka hour's capacity used up?"}
     capacity -->|yes| overCap["APPROVE, HOLD_CAPACITY_EXCEEDED<br/>matched_rules unchanged"]
     capacity -->|no| freeze{"Step 6: DECLINE, and a matched DECLINE rule has freeze?"}
-    overCap --> freeze
+    overCap -->|"goes on to step 6"| freeze
     freeze -->|yes| doFreeze["One FREEZE action<br/>account frozen for the rest of the night"]
     freeze -->|no| noFreeze["No actions"]
-    doFreeze --> apply["Step 7: apply the money effect, set balance_after"]
-    noFreeze --> apply
-    credit --> store["Store the response under its seq, journal it, reply"]
-    declineFrozen --> store
-    declineFunds --> store
-    apply --> store
+    doFreeze -->|"goes on to step 7"| apply["Step 7: apply the money effect, set balance_after"]
+    noFreeze -->|"goes on to step 7"| apply
+    credit -->|"response"| store["Store the response under its seq, reply"]
+    declineFrozen -->|"response"| store
+    declineFunds -->|"response"| store
+    apply -->|"response"| store
 ```
+
+Legend: diamonds are checks, rectangles are outcomes, the rounded box is the entry. Each arrow is labelled with the
+answer to the check or with what moves on.
+
+What happens to the amount of a money-out event after its turn:
+
+```mermaid
+---
+title: "State view: the amount of one money-out event, from its turn to the end of the night"
+---
+stateDiagram-v2
+    state "Approved, amount debited, an INTERNAL payee credited" as Approved
+    state "Held, amount reserved, the hold is open" as Open
+    state "Released, amount back on the account" as Released
+    state "Captured, amount stays debited, an INTERNAL payee credited" as Captured
+    state "Declined, balance unchanged" as Declined
+    state "Declined and frozen, account frozen for the rest of the night" as Frozen
+    [*] --> Approved : APPROVE, or a HOLD over the hour's capacity
+    [*] --> Open : HOLD within the hour's capacity
+    [*] --> Declined : DECLINE with no freeze, frozen account, or low funds
+    [*] --> Frozen : DECLINE and a matched DECLINE rule has freeze
+    Open --> Released : ANALYST_VERDICT FRAUD
+    Open --> Captured : ANALYST_VERDICT LEGIT
+    Approved --> [*]
+    Released --> [*]
+    Captured --> [*]
+    Declined --> [*]
+    Frozen --> [*]
+```
+
+Legend: each box is a state of the event's amount; each arrow is labelled with the decision or analyst verdict that
+moves it. A verdict on a seq that is not an open hold changes no money. A freeze is never undone.
 
 - Money effects (PS §10.1): APPROVE on a money-out event debits the amount, HOLD reserves it, DECLINE changes
   nothing. Money coming in is always credited, even into a frozen account. An approved INTERNAL transfer credits the
@@ -232,15 +294,26 @@ at once, without waiting for the seq's turn, and change no state.
 | 200 | none | A valid event. The decision body of PS §8.1; for a duplicate, the stored body. |
 | 400 | `MALFORMED_JSON` | The body is not valid JSON, or not a JSON object, whatever the Content-Type. |
 | 400 | `MISSING_FIELD` | A required field is absent or null. `memo` may be absent or null; `counterparty.first_seen` may be null but its key is required. |
-| 400 | `INVALID_FIELD` | Wrong type or impossible value: non-integer or non-positive amount, unknown enum value, malformed timestamp. |
+| 400 | `INVALID_FIELD` | Wrong type or impossible value: non-integer or non-positive amount, unknown enum value, malformed timestamp, or an `account_id` that belongs to another customer (PS §7.4). |
 | 400 | `UNKNOWN_TYPE` | `type` is not one of the PS §7.3 event types. |
 | 400 | `UNKNOWN_SESSION` | The `session_id` has had no `SESSION_START`. |
 | 400 | `UNKNOWN_ACCOUNT` | A money event's `account_id`, or an INTERNAL transfer's `counterparty.account_id`, is not in the session's `config.accounts`. |
 | 409 | `PAYLOAD_MISMATCH` | A processed or buffered seq arrives with a different payload. |
 | 409 | `STALE_SEQ` | A seq arrives after the night gave it up. |
-| 422 | `COMPILATION_FAILED` | The English ruleset of a valid `SESSION_START` or `RULES_UPDATE` cannot be compiled. Takes the seq's turn; replayed to duplicates. |
+| 422 | `COMPILATION_FAILED` | The ruleset of a valid `SESSION_START` or `RULES_UPDATE` cannot be compiled at all. Takes the seq's turn; replayed to duplicates. A single rule text the compiler cannot read is skipped and logged instead, and the event gets `200 ACK` ([ADR 0001](adr/0001-deterministic-rule-compiler.md)). |
+| 500 | `INTERNAL_ERROR` | An unexpected exception while applying an event. The seq still takes its turn, so the rest of the night goes on. |
 
 The global exception filter catches anything else, so the grader never sees an HTML error page.
+
+## API reference
+
+`src/docs.ts` builds an OpenAPI 3.0 document with `@nestjs/swagger`. The request body of `POST /decide` is a `oneOf`
+over the event types, and each event schema is generated from the Zod schema the service validates with
+(`z.toJSONSchema` with the OpenAPI 3.0 target), so the reference and the validation come from one source. The
+document carries a short sample night (start, a failed login, a SIM swap, a held transfer) and an example for every
+error code. Scalar renders it at `/docs`, the raw document is at `/docs-json`, and the base URL `/` redirects to
+`/docs`. The e2e test `test/docs.e2e-spec.ts` sends the sample night in order to the real app and checks that every
+documented `200` reply equals the reply the service gives.
 
 ## Deployment
 
@@ -262,6 +335,19 @@ threads. If it did not fit, the unit of scale is the night:
 - The router must read `session_id` from the JSON body, since every night uses the same URL. Moving a partition means
   moving its journals with it; the simpler path is to assign only new nights to a new instance.
 - On Railway each partition would be its own service with its own volume, since a volume allows one replica.
+
+## Risks and technical debt
+
+- Rule wording. The compiler covers the RL §1.7 conventions and the §2 keyword table. A rule text outside them is
+  skipped, so a missed phrasing costs that rule's matches. The rule wording corpora and the randomized reference
+  nights in [testing.md](testing.md) measure this.
+- Readings the organisers have not confirmed: when the gap timer starts ([ADR 0003](adr/0003-gap-timeout-from-first-arrival.md)),
+  what "same payload" means ([ADR 0004](adr/0004-duplicate-replay.md)) and how matched rules combine
+  ([ADR 0005](adr/0005-combining-matched-rules.md)). Each is one small function, so a different answer is a small change.
+- One process and one volume. A redeploy or crash drops the requests open at that moment, and losing the volume loses
+  every open night.
+- A night that never gets `SESSION_END` is never removed from memory or the volume.
+- The `/docs` page loads its UI script from the jsDelivr CDN; `/docs-json` and the API do not.
 
 ## Decision records
 

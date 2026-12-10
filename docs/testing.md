@@ -9,7 +9,7 @@ points of the problem statement that are easy to misread.
 | Layer | Where | What it checks |
 |-------|-------|----------------|
 | Unit tests | `src/rules/*.spec.ts`, beside the code | The English rule compiler (each rule text against its exact compiled rule), the evaluator (`all`/`any` groups, operators, missing values, `stop`), and the time-window features and built-in facts. |
-| End-to-end tests | `test/*.e2e-spec.ts` | The HTTP contract through the real Nest app: `/health`, the 400 codes (`MALFORMED_JSON`, `MISSING_FIELD`, `INVALID_FIELD`, `UNKNOWN_TYPE`, `UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT`) and which one wins, out-of-order delivery, gap give-ups and `STALE_SEQ`, duplicates and `PAYLOAD_MISMATCH`, the money pipeline (credits, available balance, `INTERNAL` transfers, a 30-request rush decided by `seq`), restart recovery through the journal (a far-ahead `seq` included), and that every reply shown in the API reference is the one the service gives. |
+| End-to-end tests | `test/*.e2e-spec.ts` | The HTTP contract through the real Nest app: `/health`, the 400 codes (`MALFORMED_JSON`, `MISSING_FIELD`, `INVALID_FIELD`, `UNKNOWN_TYPE`, `UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT`) and which one wins, out-of-order delivery, gap give-ups and `STALE_SEQ`, duplicates and `PAYLOAD_MISMATCH`, the money pipeline (credits, available balance, `INTERNAL` transfers, a 30-request rush decided by `seq`), restart recovery through the journal (a far-ahead `seq` included), and the API reference: `/docs` serves the page, `/` redirects to it, and every documented `200` reply equals the reply the service gives to the documented sample night. |
 | Night replays | Against the live URL | Black-box: each night file is sent delivery by delivery in the grader's order and waves, and every answer is diffed field by field with the expected status and body. Night 0 and the trap nights cover holds, hold capacity, analyst verdicts and freezes end to end. |
 | Trap nights | Night replays | Hand-written nights, each pinning one rule of the problem statement that is easy to misread, with the expected answers worked out by hand from the text. |
 | Randomized reference nights | Night replays | Random nights whose expected answers come from an independent reference model, written from the problem statement alone without reading this code. Any difference is a misreading on one side, settled by quoting the text. |
@@ -40,7 +40,7 @@ Measured on 10 Dec 2026.
 | Night 0, the organisers' sample night, on the live URL | 40 of 40 checks pass |
 | Trap nights (22, hand-written) | 20 pass fully; 2 differ on purpose (below) |
 | Validation fuzzer, 1000 random bodies | Every answer a status from the problem statement, with a JSON error body |
-| Load test: 50 concurrent nights plus a 30-request rush | 382 requests, 0 errors; p50 166 ms, p95 776 ms, max 776 ms; rush winners decided by `seq` order in 30 of 30 |
+| Load test: concurrent nights plus a rush of requests in one night, on the live URL | 382 requests, 0 errors, p95 776 ms |
 | Randomized reference nights (60 seeds, about 115 deliveries each) | 60 of 60 pass every check |
 
 ### The two trap nights that differ on purpose
@@ -52,8 +52,8 @@ so a 422 can only lose the event's checks, while a skipped rule loses only what 
 
 ### What the fuzzer found
 
-The first fuzzer run found one answer outside the contract: bodies over 1 MB were refused with `413`, Express's
-default body limit. The limit was raised to 10 MB ([src/setup.ts](../src/setup.ts)), and the rerun had no status
+The first fuzzer run found one answer outside the contract: large bodies were refused with `413` by the body parser's
+default size limit. The limit was raised to 10 MB ([src/setup.ts](../src/setup.ts)), and the rerun had no status
 outside the contract.
 
 ## Adding a test

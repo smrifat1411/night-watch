@@ -22,6 +22,9 @@ history. Nothing on the request path makes a network call.
 ## Consequences
 - The same text always compiles to the same rule, and the compiler is tested offline like any other function.
 - Compiling and evaluating take microseconds, far inside the 8 s limit.
-- Text outside the published conventions fails to compile and is answered 422; the night then goes on as RL §1.8
-  describes. Supporting a new phrasing means a code change and a test.
+- A phrase the keyword table does not define becomes a condition on a missing fact, which does not match (RL §1.1).
+  A rule text the parser cannot read at all is skipped and logged: the rest of the ruleset loads and the event gets
+  `200 ACK`, because `COMPILATION_FAILED` is never the expected answer. Only a ruleset that cannot be compiled at all
+  is answered 422, and the night then goes on as RL §1.8 describes.
+- Supporting a new phrasing means a code change and a test.
 - No API keys and no third-party uptime to manage.

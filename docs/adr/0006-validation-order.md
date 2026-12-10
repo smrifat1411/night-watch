@@ -18,9 +18,10 @@ Checks run in this order; the first failure answers.
    wrong: `INVALID_FIELD`.
 4. Session: no `SESSION_START` yet for the `session_id`: `UNKNOWN_SESSION`. A `SESSION_START` opens the session.
 5. Accounts: a money event's `account_id`, or an INTERNAL transfer's `counterparty.account_id`, not in the session's
-   `config.accounts`: `UNKNOWN_ACCOUNT`.
+   `config.accounts`: `UNKNOWN_ACCOUNT`. An `account_id` that belongs to another customer: `INVALID_FIELD`, since it
+   is "always the account of the event's customer" (PS §7.4).
 6. Sequencer: replay, `PAYLOAD_MISMATCH`, `STALE_SEQ`, buffer or process ([ADR 0004](0004-duplicate-replay.md)).
-7. At the event's turn, a ruleset that cannot be compiled: 422 `COMPILATION_FAILED`, which takes the turn.
+7. At the event's turn, a ruleset that cannot be compiled at all: 422 `COMPILATION_FAILED`, which takes the turn.
 
 ## Consequences
 - Each check only sees input the earlier ones accepted: lookups get a well-formed id, and a schema gets a known type.
