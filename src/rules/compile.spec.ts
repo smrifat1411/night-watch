@@ -15,6 +15,7 @@ const cases = [
   ...fixture('rule-texts.json'),
   ...fixture('rule-texts-2.json'),
   ...fixture('rule-texts-3.json'),
+  ...fixture('rule-texts-4.json'),
 ];
 
 const keywords = new Set([

@@ -44,7 +44,7 @@ const REASONS: Record<string, Reason> = {
   'dormant reactivation': 'DORMANT_REACTIVATION',
 };
 const DECISION =
-  /\b(?:(approve|hold|decline) (?:it|this(?: one| payment| event)?|the (?:payment|transfer|event))|put (?:it|this|the payment) on (hold)|(?:it )?(?:(?:should|must|will|is to) be|is) (approved|held|declined))\b(?: for (?:the )?analysts?)?/;
+  /\b(?:(approve|hold|decline) (?:it|this(?: one| payment| event)?|the (?:payment|transfer|event))|(?:put|keep) (?:it|this|the payment) on (hold)|(?:it|this|the payment) goes on (hold)|(?:it )?(?:(?:should|must|will|is to) be|is|gets?|should it be) (approved|held|declined))\b(?: for (?:the )?analysts?)?/;
 const DECISIONS: Record<string, Decision> = {
   a: 'APPROVE',
   h: 'HOLD',
@@ -53,13 +53,13 @@ const DECISIONS: Record<string, Decision> = {
 const REASON =
   /\b(?:as (?:an? )?(account takeover|mule activity|social engineering scam|card testing|dormant reactivation)|(?:(?:with|for|giving|and give)\s+)?no fraud reason)\b/;
 const FREEZE =
-  /\bfreez(?:e|ing) (?:the|their|this) account\b|\b(?:the|their|this) account (?:is|will be|should be) frozen\b/;
+  /\bfreez(?:e|ing) (?:the|their|this) account\b|\b(?:the|their|this) account (?:is|is to be|will be|should be) frozen\b/;
 const STOP = /\b(?:don't|do not) check any (?:further|more) rules\b/;
 const CONTINUE = /\bkeep checking the rest(?: of the rules)?\b/;
-const GLUE = String.raw`(?:[\s.,;:]|\b(?:and|but|then|(?:once|when) (?:that|it) matches|after that|afterwards|as well|for (?:the )?analysts?|in that case|if so|you|when you see (?:both|all|them|that|it)|(?:you|it) should)\b)`;
+const GLUE = String.raw`(?:[\s.,;:]|\b(?:and|but|then|(?:once|when) (?:that|it) (?:matches|holds)|after that|afterwards|as well|for (?:the )?analysts?|in that case|if so|either way|treat it|the outcome is|you|when you see (?:both|all|them|that|it)|(?:you|it) should)\b)`;
 /** How a condition may be introduced: "If …", "Should …", "As long as …", "This applies when …". */
 const LEAD_IN =
-  /^(?:(?:this|it|the rule) (?:applies|matches) |only )?(?:if|when|whenever|where|as long as|provided(?: that)?|in case|in the event that|the condition is(?: that)?|should|(?:for )?(?:every|each|any) (?:event|payment|transfer) (?:where|in which|for which)|check whether|watch for)\b\s*/;
+  /^(?:(?:this|it|the rule) (?:applies|matches) |only )?(?:if|when|whenever|where|any time|(?:as|so) long as|in (?:situations|cases) where|provided(?: that)?|in case|in the event that|the condition is(?: that)?|should|(?:for )?(?:every|each|any) (?:event|payment|transfer) (?:where|in which|for which)|check whether|watch for)\b\s*/;
 
 const TYPE_NOUN = String.raw`(?:an? )?(?:outgoing payment|transfer|mfs cash-out|card payment|bill payment|login|sim swap|device change|password reset|beneficiary add|salary credit|incoming remittance|analyst verdict)s?`;
 const TYPE_LIST = new RegExp(
@@ -79,10 +79,10 @@ const NUMBERS: Record<string, number> = {
 };
 const COUNT = String.raw`(?:two|three|four|five|six|seven|eight|nine|ten|\d+)`;
 const GROUP = new RegExp(
-  String.raw`^(?:(?:all|any|any one|each|either|both|one or more) of (?:these|the following|(?:the )?${COUNT} things)|(?:the )?${COUNT} things|the following)\b`,
+  String.raw`^(?:(?:all|any|any one|each|either|both|one or more|at least one) of (?:these|the following|(?:the )?(?:following )?${COUNT} things)|all ${COUNT} of (?:these|the following)|(?:the )?${COUNT} things|the following)\b`,
 );
 const NESTED_GROUP = new RegExp(
-  String.raw`(?:^|\b(?:or|and|either|both|that)\s+|[,;:]\s*)(?:(?:all|any|any one|each|one or more) of (?:these|the following|(?:the )?${COUNT} things)|(?:the )?${COUNT} things)\b[^:.]*[:.]`,
+  String.raw`(?:^|\b(?:or|and|either|both|that)\s+|[,;:]\s*)(?:(?:all|any|any one|each|one or more|at least one) of (?:these|the following|(?:the )?(?:following )?${COUNT} things)|all ${COUNT} of (?:these|the following)|(?:the )?${COUNT} things)\b[^:.]*[:.]`,
 );
 const STRUCTURE =
   /^(?:both|either|it(?: is|'s) not the case|(?:all|any|any one|none) of)\b/;
@@ -96,6 +96,9 @@ const BOUND_OPS: Record<string, Op> = {
   '⊕': 'gte',
   '⊖': 'lte',
 };
+/** A subject left out: "2 or more in the 30 minutes before this one", "less than 10 minutes ago". */
+const ELIDED =
+  /^(?:but |and )?(?:to |was |were )?#(?: taka| times)?(?: minutes? ago| in the (\d+) minutes before (?:this|it)(?: event| one)?)?$/;
 const UNITS = String.raw`((?: (?:taka|minutes?|days?|hours?))*(?: ago)?)`;
 const BOUND_TEXT = String.raw`(?:(?:at least|no more than|more than|less than) -?\d+(?: (?:taka|minutes?|days?|hours?|times?))*(?: ago)?|-?\d+(?: (?:taka|minutes?|days?|hours?|times?))*(?: ago)? [⊕⊖])`;
 const RANGE = new RegExp(
@@ -140,6 +143,7 @@ const SPECIFIC: [RegExp, string][] = [
     'counterparty.mins_since_beneficiary_add',
   ],
   [/\bfraudster\b/, 'counterparty.confirmed_fraud'],
+  [/\bfirst seen\b/, UNKNOWN], // not in the keyword table: "device first seen 2 days ago" is no device field
   [/\banalysts? (?:found|judged|ruled|decided)\b/, 'event.verdict'],
   [
     /\bsequence number\b|\bverdict (?:concerns|is about|refers to)\b/,
@@ -187,7 +191,7 @@ const FIELDS: [RegExp, string][] = [
     'event.customer.home_geo',
   ],
   [/\bwas made\b|\bplace\b|\bwhere\b|\blocation\b/, 'event.geo'],
-  [/\brail\b|\bsent (?:by|over|through|via)\b/, 'event.rail'],
+  [/\brail\b|\b(?:sent|went) (?:by|over|through|via)\b/, 'event.rail'],
   [/\bmemo\b/, 'event.memo'],
   [/\bagent\b/, 'event.agent_id'],
   [/\bentry mode\b|\bcard was used\b/, 'event.entry_mode'],
@@ -203,7 +207,10 @@ const FIELDS: [RegExp, string][] = [
   ],
   [/\bbill\b|\bbiller\b/, 'event.biller_category'],
   [/\bremittance\b/, 'event.source_country'],
-  [/\bsalary\b/, 'event.source'],
+  [
+    /\bsalary was paid by\b|\b(?:paid|source of) the salary\b|\bsalary (?:source|payer)\b/,
+    'event.source',
+  ],
   [/\blog ?in\b|\bworked\b|\bsucceeded\b/, 'event.success'],
   [/\bmethod\b|\bpassword\b/, 'event.method'],
   [/\bverdict\b/, 'event.verdict'],
@@ -251,6 +258,7 @@ export function parseText(text: string): Rule | null {
       /\bsent (?:on|over|via|through|by) the (npsb|beftn|rtgs|internal) rail\b/g,
       'sent by $1',
     )
+    .replace(/\(\d\)\s*/g, '') // "(1) …; (2) …": item numbers
     .replace(/ or more\b/g, ' ⊕')
     .replace(/ or less\b/g, ' ⊖')
     .replace(/\bmissing or null\b/g, 'missing_or_null')
@@ -316,7 +324,9 @@ export function parseText(text: string): Rule | null {
     if (at < 0) return null;
     const intro = t.slice(0, at);
     const body = t.slice(at + 1).trim();
-    const kind = /^(?:either|any|one or more)\b/.test(intro) ? 'any' : 'all';
+    const kind = /^(?:either|any|one or more|at least one)\b/.test(intro)
+      ? 'any'
+      : 'all';
     const word = new RegExp(`\\b${COUNT}\\b`).exec(intro)?.[0];
     const count = word ? (NUMBERS[word] ?? Number(word)) : undefined;
     let list: Condition[] | null;
@@ -350,11 +360,17 @@ export function parseText(text: string): Rule | null {
     const ps = pieces(t, sep);
     const n = ps.length;
     const text = (i: number, j: number) => t.slice(ps[i][0], ps[j - 1][1]);
-    type Split = { items: Condition[]; unknown: number } | null;
+    type Split = {
+      items: Condition[];
+      texts: string[];
+      unknown: number;
+    } | null;
     const memo = new Map<string, Split>();
     const solve = (i: number, k?: number): Split => {
       if (i === n)
-        return k === undefined || k === 0 ? { items: [], unknown: 0 } : null;
+        return k === undefined || k === 0
+          ? { items: [], texts: [], unknown: 0 }
+          : null;
       if (k === 0) return null;
       const key = `${i}/${k}`;
       if (memo.has(key)) return memo.get(key)!;
@@ -371,12 +387,37 @@ export function parseText(text: string): Rule | null {
           (unknown === best.unknown &&
             rest.items.length + 1 > best.items.length)
         )
-          best = { items: [item, ...rest.items], unknown };
+          best = {
+            items: [item, ...rest.items],
+            texts: [text(i, j), ...rest.texts],
+            unknown,
+          };
       }
       memo.set(key, best);
       return best;
     };
-    return ((count && solve(0, count)) || solve(0))?.items ?? null;
+    const split = (count && solve(0, count)) || solve(0);
+    if (!split) return null;
+    let last: string | undefined; // the subject a following bound with none of its own takes
+    return split.items.map((c, i) => {
+      const own = bounded(clean(split.texts[i]));
+      const m = own.subject && ELIDED.exec(own.subject);
+      if (m && last && 'fact' in c && c.fact === UNKNOWN) {
+        const window = /\bin the \d+ minutes\b/;
+        if (!m[1] || window.test(last)) {
+          const subject = m[1]
+            ? last.replace(window, `in the ${m[1]} minutes`)
+            : last;
+          const fact = resolve(subject);
+          if (fact && fact !== UNKNOWN) {
+            last = subject;
+            return { ...c, fact };
+          }
+        }
+      }
+      last = 'fact' in c && c.fact !== UNKNOWN ? own.subject : undefined;
+      return c;
+    });
   }
 
   function parseItem(raw: string): Condition | null {
@@ -421,6 +462,13 @@ export function parseText(text: string): Rule | null {
 
   function leaf(t: string): Condition | null {
     if (STRUCTURE.test(t)) return null;
+    // "…, not counting this transfer" / "…, this payment included" belongs to the count before it
+    if (
+      /^(?:(?:not )?counting|(?:not )?including|excluding) this\b|^this \w+ (?:is )?included$/.test(
+        t,
+      )
+    )
+      return null;
     for (const [re, fact] of STATEMENTS)
       if (re.test(t)) return { fact, op: 'eq', value: true };
     let m: RegExpExecArray | null;
@@ -449,6 +497,20 @@ export function parseText(text: string): Rule | null {
     if ((m = /^(.+?) (?:is|are|was) missing_or_null$/.exec(t)))
       return make(m[1], 'is_missing', null);
 
+    const b = bounded(t);
+    if (b.count > 1) return null;
+    if (b.subject)
+      return (
+        make(b.subject, b.op, b.value) ??
+        (ELIDED.test(b.subject)
+          ? { fact: UNKNOWN, op: b.op, value: b.value }
+          : null) // "and no more than 4": the subject comes from the bound before
+      );
+    return equality(b.s);
+  }
+
+  /** A leaf's subject with its one bound cut out as `#`, the operator and the number. */
+  function bounded(t: string) {
     // An amount filter on the counted events ("of 100 Taka or less each") belongs to the subject.
     const s = t.replace(
       /\bof (?:(at least|no more than|more than|less than) (-?\d+)|(-?\d+)(?: taka)? ([⊕⊖]))(?: taka)? each\b/,
@@ -456,17 +518,19 @@ export function parseText(text: string): Rule | null {
         `each:${BOUND_OPS[w ?? sym!]}:${a ?? b}`,
     );
     const bounds = [...s.matchAll(BOUND)];
-    if (bounds.length > 1) return null;
-    if (bounds.length === 1) {
-      const b = bounds[0];
-      const subject =
+    if (bounds.length !== 1) return { s, count: bounds.length } as const;
+    const b = bounds[0];
+    return {
+      s,
+      count: 1,
+      subject:
         s.slice(0, b.index) +
         '#' +
         (b[4] ?? '') +
-        s.slice(b.index + b[0].length);
-      return make(subject, BOUND_OPS[b[1] ?? b[5]], Number(b[2] ?? b[3]));
-    }
-    return equality(s);
+        s.slice(b.index + b[0].length),
+      op: BOUND_OPS[b[1] ?? b[5]],
+      value: Number(b[2] ?? b[3]),
+    } as const;
   }
 
   /** "<subject> is / equals / is not equal to / is something other than <value>", or "<statement> <value>". */
@@ -568,7 +632,7 @@ export function parseText(text: string): Rule | null {
   return {
     when,
     then: {
-      decision: DECISIONS[(verb[1] ?? verb[2] ?? verb[3])[0]],
+      decision: DECISIONS[(verb[1] ?? verb[2] ?? verb[3] ?? verb[4])[0]],
       reason: reason[1] ? REASONS[reason[1]] : 'NONE',
       freeze: FREEZE.test(s),
     },
@@ -711,7 +775,7 @@ function feature(phrase: string): string | undefined {
       account: 'account_id',
     }[key];
 
-  agg ??= /\b(?:total|sum)\b/.test(s)
+  agg ??= /\b(?:total|sum|adds? up)\b/.test(s)
     ? 'sum'
     : /\b(?:largest|biggest|highest|maximum)\b/.test(s)
       ? 'max'
