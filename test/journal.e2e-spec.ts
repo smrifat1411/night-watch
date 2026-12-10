@@ -90,3 +90,29 @@ describe('journal: a restarted process continues every open night', () => {
     expect(secondHalf.slice(2)).toEqual(expected.slice(4));
   });
 });
+
+describe('journal: a far-future seq', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'night-watch-'));
+  afterAll(() => {
+    delete process.env.JOURNAL_DIR;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('is given up without stalling, and the restarted process still boots', async () => {
+    const far = 9_000_000_000_000;
+    const farCashout = (seq: number) => ({ ...cashout(seq, 100), ts: at(5), received_at: at(5) });
+    process.env.JOURNAL_DIR = dir;
+    const before = await start();
+    const started = Date.now();
+    const [, first] = await play(before, [night[0], farCashout(far)]);
+    expect(first[0]).toBe(200);
+    expect(Date.now() - started).toBeLessThan(1000);
+    await before.close();
+
+    const after = await start();
+    const replies = await play(after, [cashout(2, 100), farCashout(far + 1)]);
+    await after.close();
+    expect(replies[0]).toEqual([409, { error: 'STALE_SEQ' }]);
+    expect(replies[1][0]).toBe(200);
+  });
+});

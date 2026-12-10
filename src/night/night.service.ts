@@ -16,7 +16,6 @@ interface Waiting {
 class Night {
   head = 1; // next seq to process
   readonly answered = new Map<number, { key: string; reply: Reply }>();
-  readonly givenUp = new Set<number>();
   readonly waiting = new Map<number, Waiting>();
   gapTimer: NodeJS.Timeout | undefined;
 
@@ -44,9 +43,14 @@ export class NightService implements OnModuleInit {
 
   onModuleInit() {
     for (const [id, entries] of this.journal.load()) {
-      for (const entry of entries) {
-        if ('event' in entry) this.process(this.nights.get(id) ?? this.open(entry.event), entry.event, false);
-        else this.skipTo(this.nights.get(id)!, entry.giveUpTo, false);
+      try {
+        for (const entry of entries) {
+          if ('event' in entry) this.process(this.nights.get(id) ?? this.open(entry.event), entry.event, false);
+          else this.skipTo(this.nights.get(id)!, entry.giveUpTo, false);
+        }
+      } catch (err) {
+        this.nights.delete(id); // one unreadable journal must not stop the service from booting
+        this.logger.error({ message: 'journal replay failed', session: id, err });
       }
     }
     this.logger.log(`restored ${this.nights.size} nights`);
@@ -64,7 +68,7 @@ export class NightService implements OnModuleInit {
     const key = payloadKey(event);
     const done = night.answered.get(event.seq);
     if (done) return done.key === key ? done.reply : error(409, 'PAYLOAD_MISMATCH');
-    if (night.givenUp.has(event.seq)) return error(409, 'STALE_SEQ');
+    if (event.seq < night.head) return error(409, 'STALE_SEQ'); // below head and unanswered: given up
     const held = night.waiting.get(event.seq);
     if (held) return held.key === key ? held.answer : error(409, 'PAYLOAD_MISMATCH');
 
@@ -141,7 +145,7 @@ export class NightService implements OnModuleInit {
 
   private skipTo(night: Night, seq: number, journal: boolean): void {
     if (journal) this.record(night.id, { giveUpTo: seq });
-    for (; night.head < seq; night.head++) night.givenUp.add(night.head);
+    night.head = Math.max(night.head, seq);
   }
 
   private record(id: string, entry: Entry): void {
@@ -155,7 +159,11 @@ export class NightService implements OnModuleInit {
   private evictLater(id: string): void {
     setTimeout(() => {
       this.nights.delete(id);
-      this.journal.remove(id);
+      try {
+        this.journal.remove(id);
+      } catch (err) {
+        this.logger.error({ message: 'journal remove failed', session: id, err });
+      }
     }, EVICT_AFTER_END_MS).unref();
   }
 }
