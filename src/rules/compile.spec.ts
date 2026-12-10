@@ -11,7 +11,11 @@ const fixture = (name: string) =>
     text: string;
     compiled: unknown;
   }[];
-const cases = [...fixture('rule-texts.json'), ...fixture('rule-texts-2.json')];
+const cases = [
+  ...fixture('rule-texts.json'),
+  ...fixture('rule-texts-2.json'),
+  ...fixture('rule-texts-3.json'),
+];
 
 const keywords = new Set([
   ...EVENT_FIELDS,

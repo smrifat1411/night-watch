@@ -44,7 +44,7 @@ const REASONS: Record<string, Reason> = {
   'dormant reactivation': 'DORMANT_REACTIVATION',
 };
 const DECISION =
-  /\b(?:(approve|hold|decline) (?:it|this(?: one| payment| event)?|the (?:payment|transfer|event))|put (?:it|this|the payment) on (hold)|(?:it )?(?:should|must|will|is to) be (approved|held|declined))\b(?: for (?:the )?analysts?)?/;
+  /\b(?:(approve|hold|decline) (?:it|this(?: one| payment| event)?|the (?:payment|transfer|event))|put (?:it|this|the payment) on (hold)|(?:it )?(?:(?:should|must|will|is to) be|is) (approved|held|declined))\b(?: for (?:the )?analysts?)?/;
 const DECISIONS: Record<string, Decision> = {
   a: 'APPROVE',
   h: 'HOLD',
@@ -52,13 +52,14 @@ const DECISIONS: Record<string, Decision> = {
 };
 const REASON =
   /\b(?:as (?:an? )?(account takeover|mule activity|social engineering scam|card testing|dormant reactivation)|(?:(?:with|for|giving|and give)\s+)?no fraud reason)\b/;
-const FREEZE = /\bfreez(?:e|ing) (?:the|their|this) account\b/;
+const FREEZE =
+  /\bfreez(?:e|ing) (?:the|their|this) account\b|\b(?:the|their|this) account (?:is|will be|should be) frozen\b/;
 const STOP = /\b(?:don't|do not) check any (?:further|more) rules\b/;
 const CONTINUE = /\bkeep checking the rest(?: of the rules)?\b/;
-const GLUE = String.raw`(?:[\s.,;:]|\b(?:and|but|then|once (?:that|it) matches|after that|in that case|if so|when you see (?:both|all|them|that|it)|(?:you|it) should)\b)`;
+const GLUE = String.raw`(?:[\s.,;:]|\b(?:and|but|then|(?:once|when) (?:that|it) matches|after that|afterwards|as well|for (?:the )?analysts?|in that case|if so|you|when you see (?:both|all|them|that|it)|(?:you|it) should)\b)`;
 /** How a condition may be introduced: "If …", "Should …", "As long as …", "This applies when …". */
 const LEAD_IN =
-  /^(?:(?:this|it) applies |only )?(?:if|when|whenever|as long as|provided(?: that)?|in case|should|for (?:every|each|any) (?:event|payment|transfer) (?:where|in which)|check whether|watch for)\b\s*/;
+  /^(?:(?:this|it|the rule) (?:applies|matches) |only )?(?:if|when|whenever|where|as long as|provided(?: that)?|in case|in the event that|the condition is(?: that)?|should|(?:for )?(?:every|each|any) (?:event|payment|transfer) (?:where|in which|for which)|check whether|watch for)\b\s*/;
 
 const TYPE_NOUN = String.raw`(?:an? )?(?:outgoing payment|transfer|mfs cash-out|card payment|bill payment|login|sim swap|device change|password reset|beneficiary add|salary credit|incoming remittance|analyst verdict)s?`;
 const TYPE_LIST = new RegExp(
@@ -96,6 +97,11 @@ const BOUND_OPS: Record<string, Op> = {
   '⊖': 'lte',
 };
 const UNITS = String.raw`((?: (?:taka|minutes?|days?|hours?))*(?: ago)?)`;
+const BOUND_TEXT = String.raw`(?:(?:at least|no more than|more than|less than) -?\d+(?: (?:taka|minutes?|days?|hours?|times?))*(?: ago)?|-?\d+(?: (?:taka|minutes?|days?|hours?|times?))*(?: ago)? [⊕⊖])`;
+const RANGE = new RegExp(
+  String.raw`(^|[;,:]\s*|\band\s+)((?:(?!\band\b)[^;,:])*?)(${BOUND_TEXT}) but (?=${BOUND_TEXT})`,
+  'g',
+);
 
 const BOOLEANS = [
   'event.success',
@@ -233,7 +239,14 @@ export function parseText(text: string): Rule | null {
     .toLowerCase()
     .replace(/\baged 60 or more\b/g, 'aged 60+') // RL §1.7: "aged 60 or more" names the band "60+"
     .replace(/\baged (\d+) to (\d+)\b/g, 'aged $1-$2')
-    .replace(/ is in the ([a-z ]+?) segment\b/g, "'s segment is $1")
+    .replace(
+      / (?:is in|belongs to) the ([a-z ]+?) segment\b/g,
+      "'s segment is $1",
+    )
+    .replace(
+      / (?:is in|belongs to) the (\d+(?:-\d+|\+)) age band\b/g,
+      "'s age band is $1",
+    )
     .replace(
       /\bsent (?:on|over|via|through|by) the (npsb|beftn|rtgs|internal) rail\b/g,
       'sent by $1',
@@ -310,7 +323,7 @@ export function parseText(text: string): Rule | null {
     if (/^(?:the )?first\b/.test(body)) {
       const parts = body
         .split(
-          /(?:^|[.;]\s*)(?:the )?(?:first|second|third|fourth|fifth|sixth)\b[,:]?\s*/,
+          /(?:^|[.;]\s*)(?:the )?(?:first|second|third|fourth|fifth|sixth)\b(?: is(?: that)?)?[,:]?\s*/,
         )
         .filter((p) => p.trim());
       const parsed = parts.map(parseCond);
@@ -328,9 +341,11 @@ export function parseText(text: string): Rule | null {
     kind: 'all' | 'any',
     count?: number,
   ): Condition[] | null {
+    // "was more than 0 minutes ago but no more than 30 minutes ago": a range on one subject is two leaves.
+    if (kind === 'all') t = t.replace(RANGE, '$1$2$3 and $2');
     const sep =
       kind === 'all'
-        ? /\s*[;,]\s*(?:and\s+)?|\s+and\s+/g
+        ? /\s*[;,]\s*(?:and\s+)?|\s+(?:and|but)\s+/g
         : /\s*[;,]\s*(?:or\s+)?|\s+or\s+/g;
     const ps = pieces(t, sep);
     const n = ps.length;
