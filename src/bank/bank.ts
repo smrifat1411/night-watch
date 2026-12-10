@@ -21,6 +21,7 @@ const ACK: Reply = { status: 200, body: { decision: 'ACK', reason_codes: ['NONE'
 /** One night's bank: balances, holds, freezes, capacity, confirmed-fraud payees and the live rules (PS §10). */
 export class Bank {
   private readonly balances: Map<string, number>;
+  private readonly owners: Map<string, string>;
   private readonly frozen = new Set<string>();
   private readonly openHolds = new Map<number, Hold>();
   private readonly holdsPerHour = new Map<string, number>();
@@ -30,10 +31,12 @@ export class Bank {
 
   constructor(private readonly config: Config) {
     this.balances = new Map(config.accounts.map((a) => [a.account_id, a.balance]));
+    this.owners = new Map(config.accounts.map((a) => [a.account_id, a.customer_id]));
   }
 
-  hasAccount(accountId: string): boolean {
-    return this.balances.has(accountId);
+  /** The customer_id that owns an account of this night, or undefined if config.accounts does not list it. */
+  ownerOf(accountId: string): string | undefined {
+    return this.owners.get(accountId);
   }
 
   /** Applies one valid, new event of this night, in seq order, and returns its response. */

@@ -125,5 +125,5 @@ export function parseEvent(raw: unknown): { event: NightEvent } | { error: Valid
 // "A required field is absent, or present with the value null" is MISSING_FIELD; every other failure is INVALID_FIELD.
 function codeOf(error: z.ZodError): ValidationError {
   const issue = error.issues[0];
-  return issue?.code === 'invalid_type' && issue.input == null ? 'MISSING_FIELD' : 'INVALID_FIELD';
+  return issue?.input == null ? 'MISSING_FIELD' : 'INVALID_FIELD'; // enums report a missing value as invalid_value, so test the input
 }

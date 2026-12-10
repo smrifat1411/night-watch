@@ -58,7 +58,8 @@ export class NightService implements OnModuleInit {
       if (event.type !== 'SESSION_START') return error(400, 'UNKNOWN_SESSION');
       return this.process(this.open(event), event, true);
     }
-    if (!this.knowsAccounts(night.bank, event)) return error(400, 'UNKNOWN_ACCOUNT');
+    const rejected = this.checkAccounts(night.bank, event);
+    if (rejected) return rejected;
 
     const key = payloadKey(event);
     const done = night.answered.get(event.seq);
@@ -72,8 +73,7 @@ export class NightService implements OnModuleInit {
       this.drain(night);
       return reply;
     }
-    let resolve!: (reply: Reply) => void;
-    const answer = new Promise<Reply>((r) => (resolve = r));
+    const { promise: answer, resolve } = Promise.withResolvers<Reply>();
     night.waiting.set(event.seq, { event, key, arrivedAt: Date.now(), answer, resolve });
     this.armGapTimer(night);
     return answer;
@@ -86,11 +86,15 @@ export class NightService implements OnModuleInit {
     return night;
   }
 
-  // PS §8.4 UNKNOWN_ACCOUNT: a money event's account, or the payee of an INTERNAL transfer.
-  private knowsAccounts(bank: Bank, event: NightEvent): boolean {
-    if (!('account_id' in event)) return true;
-    if (!bank.hasAccount(event.account_id)) return false;
-    return !(event.type === 'TRANSFER' && event.rail === 'INTERNAL' && !bank.hasAccount(event.counterparty.account_id));
+  // PS §8.4 UNKNOWN_ACCOUNT: a money event's account, or the payee of an INTERNAL transfer, is not in config.accounts.
+  // PS §7.4 account_id is "always the account of the event's customer": another customer's account is INVALID_FIELD (Q-29).
+  private checkAccounts(bank: Bank, event: NightEvent): Reply | undefined {
+    if (!('account_id' in event)) return undefined;
+    const owner = bank.ownerOf(event.account_id);
+    const internalPayee = event.type === 'TRANSFER' && event.rail === 'INTERNAL' ? event.counterparty.account_id : undefined;
+    if (owner === undefined || (internalPayee && bank.ownerOf(internalPayee) === undefined)) return error(400, 'UNKNOWN_ACCOUNT');
+    if (owner !== event.customer.id) return error(400, 'INVALID_FIELD');
+    return undefined;
   }
 
   private process(night: Night, event: NightEvent, journal: boolean): Reply {
