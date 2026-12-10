@@ -99,11 +99,24 @@ const json = (schema: SchemaObject, examples: Record<string, ExampleObject>) => 
 });
 
 export function setupDocs(app: NestExpressApplication): void {
-  const config = new DocumentBuilder().setTitle('Night Watch API').setVersion('1.0').setDescription(DESCRIPTION).build();
+  const builder = new DocumentBuilder().setTitle('Night Watch API').setVersion('1.0').setDescription(DESCRIPTION);
+  const host = process.env.RAILWAY_PUBLIC_DOMAIN; // set by Railway; without it the code samples read `curl /decide`
+  if (host) builder.addServer(`https://${host}`);
+  const config = builder.build();
   const document = SwaggerModule.createDocument(app, config);
 
   const events = Object.values(schemas).map(
-    (schema) => z.toJSONSchema(schema, { target: 'openapi-3.0', io: 'input', unrepresentable: 'any' }) as SchemaObject,
+    (schema) =>
+      z.toJSONSchema(schema, {
+        target: 'openapi-3.0',
+        io: 'input',
+        unrepresentable: 'any',
+        override: ({ jsonSchema }) => {
+          // z.int() adds the safe-integer bounds, which only clutter the reference
+          if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
+          if (jsonSchema.minimum === Number.MIN_SAFE_INTEGER) delete jsonSchema.minimum;
+        },
+      }) as SchemaObject,
   );
   document.paths['/decide'].post = {
     ...document.paths['/decide'].post,
