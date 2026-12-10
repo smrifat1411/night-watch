@@ -179,7 +179,7 @@ run against a deployed service. Results measured on 10 Dec 2026:
 
 | Check | Result |
 |-------|--------|
-| Rule engine unit tests | 273 passing, including 221 rule texts in wording the compiler was not written against |
+| Rule engine unit tests | 326 passing, including 273 rule texts in wording the compiler was not written against |
 | End-to-end tests | 47 passing |
 | Night 0, the organisers' sample night, on the live URL | 40 of 40 checks pass |
 | Trap nights, hand-written | 20 of 22 pass; 2 differ on purpose |
@@ -201,10 +201,6 @@ run against a deployed service. Results measured on 10 Dec 2026:
   wording is skipped rather than guessed: the rest of the ruleset still runs, and that rule never matches.
 - A night is removed 6 hours after its `SESSION_END`. A night that never gets `SESSION_END` is never removed: it
   stays in memory and on the volume, and a restart loads it again.
-- Duplicates compare without `received_at`, so two copies that differ only there count as the same event
-  ([ADR 0004](docs/adr/0004-duplicate-replay.md)).
-- How several matched rules combine is our reading of the pack, not a confirmed rule
-  ([ADR 0005](docs/adr/0005-combining-matched-rules.md)).
 - The API reference page at `/docs` loads its UI script from a CDN (jsDelivr). Without that CDN the page is blank;
   `/docs-json` and the API itself do not depend on it.
 
@@ -223,7 +219,7 @@ Decision records:
 - [ADR 0002](docs/adr/0002-single-instance-in-memory-journal.md): one instance, in-memory state, append-only journal
 - [ADR 0003](docs/adr/0003-gap-timeout-from-first-arrival.md): the gap timeout runs from the arrival of the first waiting event
 - [ADR 0004](docs/adr/0004-duplicate-replay.md): duplicates replay the stored response; payloads compare without delivery metadata
-- [ADR 0005](docs/adr/0005-combining-matched-rules.md): several matched rules: the most severe decision wins, reasons in evaluation order
+- [ADR 0005](docs/adr/0005-combining-matched-rules.md): several matched rules: the most severe decision wins, and only its rules give reasons
 - [ADR 0006](docs/adr/0006-validation-order.md): validation order: each defect reaches its own check first
 - [ADR 0007](docs/adr/0007-raw-body-json-parsing.md): `/decide` reads the body as text and parses the JSON itself
 
@@ -281,7 +277,7 @@ docs/                   architecture, decision records (adr/), testing
 The service runs on Railway as a single instance in the Singapore region (`asia-southeast1`), defined in
 [.railway/railway.ts](.railway/railway.ts):
 
-- one replica, sleep disabled, restart policy `ALWAYS`;
+- one replica, sleep disabled, restarted on failure (up to 10 retries);
 - a persistent volume mounted at `/data`, with `JOURNAL_DIR=/data`, holds the journal;
 - the health check is `GET /health`;
 - start command `node dist/main.js`.
@@ -298,7 +294,7 @@ Deploys are manual. CI only lints, type-checks and tests; it never deploys.
 
 ## AI tools used
 
-- Claude Code (Anthropic), used as a coding assistant.
+- Claude Code (Anthropic), with the Claude Opus and Sonnet models, used as a coding assistant.
 
 The running service calls no AI model; answers come from deterministic code.
 

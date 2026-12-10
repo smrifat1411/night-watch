@@ -228,9 +228,9 @@ moves it. A verdict on a seq that is not an open hold changes no money. A freeze
 - Money effects (PS §10.1): APPROVE on a money-out event debits the amount, HOLD reserves it, DECLINE changes
   nothing. Money coming in is always credited, even into a frozen account. An approved INTERNAL transfer credits the
   receiving account at once; a held one credits it only on a LEGIT verdict.
-- Combining rules: when several rules match, the most severe decision wins and `reason_codes` lists the matched
-  rules' reasons in evaluation order. The pack does not state this; the reading is provisional and the question is
-  with the organisers ([ADR 0005](adr/0005-combining-matched-rules.md)).
+- Combining rules: when several rules match, the most severe decision wins, and `reason_codes` lists the reasons of
+  the matched rules with that decision, in evaluation order. The organisers confirmed both on Discord on 10 Dec
+  ([ADR 0005](adr/0005-combining-matched-rules.md)).
 - Hold capacity (PS §10.3): counted per hour of the Dhaka clock in which the held event happened (its `ts`). Only
   final HOLDs use capacity, and capacity never comes back within the hour.
 - Analyst verdicts (PS §10.4): on an open HOLD, FRAUD releases the reserved amount and LEGIT captures it (and
@@ -357,6 +357,6 @@ threads. If it did not fit, the unit of scale is the night:
 | [0002](adr/0002-single-instance-in-memory-journal.md) | One instance, in-memory state, append-only journal instead of a database |
 | [0003](adr/0003-gap-timeout-from-first-arrival.md) | The gap timeout runs from the arrival of the first waiting event |
 | [0004](adr/0004-duplicate-replay.md) | Duplicates replay the stored response; payloads compare without delivery metadata |
-| [0005](adr/0005-combining-matched-rules.md) | Several matched rules: most severe decision, reasons in evaluation order |
+| [0005](adr/0005-combining-matched-rules.md) | Several matched rules: most severe decision, only its rules give reasons |
 | [0006](adr/0006-validation-order.md) | Validation order: each defect reaches its own check first |
 | [0007](adr/0007-raw-body-json-parsing.md) | `/decide` reads the body as text and parses the JSON itself |

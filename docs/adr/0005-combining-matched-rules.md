@@ -1,6 +1,8 @@
-# ADR 0005: Several matched rules: the most severe decision wins, reasons in evaluation order
+# ADR 0005: Several matched rules: the most severe decision wins, and only its rules give reasons
 
-Status: Accepted, 10 Dec 2026. Provisional: the question has been sent to the organisers.
+Status: Accepted, 10 Dec 2026. Confirmed by the organisers on Discord (10 Dec, 20:31 BST): "The rule engine chooses
+the strictest decision among the matched rules" and "reason_codes contains reasons only from matched rules whose
+decision is the winning rule-engine decision".
 
 ## Context
 Rules run in order: "Lower is evaluated first. Ties are broken by id in ascending code-point order." A stop rule ends
@@ -13,8 +15,8 @@ code from the pipeline. Order matters. ["NONE"] when there is nothing to report.
 ## Decision
 - Final decision: the most severe among the matched rules, DECLINE over HOLD over APPROVE. If no rule matched, the
   ruleset's default applies.
-- `reason_codes`: each matched rule's reason in evaluation order, with NONE and repeats dropped (the first is kept);
-  an empty list becomes `["NONE"]`.
+- `reason_codes`: the reasons of the matched rules whose decision is the final one, in evaluation order, with NONE
+  and repeats dropped (the first is kept); an empty list becomes `["NONE"]`.
 - `matched_rules`: ids in evaluation order, up to and including a matching stop rule.
 - Each of the two combinations is one small function, so a different answer from the organisers is a one-line change.
 

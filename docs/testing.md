@@ -35,7 +35,7 @@ Measured on 10 Dec 2026.
 
 | Check | Result |
 |-------|--------|
-| Rule engine unit tests | 273 passing, including 221 rule texts in new wording |
+| Rule engine unit tests | 326 passing, including 273 rule texts in new wording |
 | End-to-end tests | 47 passing |
 | Night 0, the organisers' sample night, on the live URL | 40 of 40 checks pass |
 | Trap nights (22, hand-written) | 20 pass fully; 2 differ on purpose (below) |
@@ -62,6 +62,10 @@ but no more than 30 minutes ago"), and new ways to open a condition ("In the eve
 They were fixed in the compiler, and 64 of 64 now pass. One case was dropped: it splits "an analyst verdict saying the
 earlier event was fraud" into a type check plus a verdict check, while the pack's own Night 0 reads a similar phrase
 as one fact, so it has two readings.
+
+The fourth corpus (69 texts) was written to break the parser: verbless conditions, outcomes split around the
+condition, one subject with several bounds, groups introduced in later sentences. It compiled 28 on first contact and
+52 after the fixes it prompted. The other 17 are not read yet and stay out of the tests.
 
 ## Adding a test
 
