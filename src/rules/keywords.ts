@@ -395,7 +395,12 @@ export const ENUMS: Readonly<Record<string, Readonly<Record<string, string>>>> =
         pos: 'POS',
         'point of sale': 'POS',
       },
-      'event.verdict': { fraud: 'FRAUD', legit: 'LEGIT' },
+      'event.verdict': {
+        fraud: 'FRAUD',
+        legit: 'LEGIT',
+        fraudulent: 'FRAUD',
+        legitimate: 'LEGIT',
+      },
     }).map(([fact, words]) => [
       fact,
       {

@@ -3,13 +3,15 @@ import { compile, parseText } from './compile.js';
 import { BUILTINS, EVENT_FIELDS, FEATURES, UNKNOWN } from './keywords.js';
 import type { Condition, Ruleset } from './types.js';
 
-const cases = JSON.parse(
-  readFileSync(new URL('./fixtures/rule-texts.json', import.meta.url), 'utf8'),
-) as {
-  id: string;
-  text: string;
-  compiled: unknown;
-}[];
+const fixture = (name: string) =>
+  JSON.parse(
+    readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'),
+  ) as {
+    id: string;
+    text: string;
+    compiled: unknown;
+  }[];
+const cases = [...fixture('rule-texts.json'), ...fixture('rule-texts-2.json')];
 
 const keywords = new Set([
   ...EVENT_FIELDS,
@@ -171,5 +173,98 @@ describe('compile: ruleset fields (RL §1.2)', () => {
       ],
     });
     expect(compiled).toMatchObject({ rules: [], skipped: ['x'] });
+  });
+});
+
+describe('wording patterns', () => {
+  const when = (text: string) => parseText(text)?.when;
+  const leaf = (fact: string, op: string, value: unknown) => ({
+    fact,
+    op,
+    value,
+  });
+
+  it('reads the outcome in any form of its words', () => {
+    expect(
+      parseText(
+        'If the amount is 10 Taka or more, it must be declined giving no fraud reason, freezing the account. You should keep checking the rest.',
+      )?.then,
+    ).toEqual({ decision: 'DECLINE', reason: 'NONE', freeze: true });
+    expect(
+      parseText(
+        'Put it on hold for the analysts as card testing when the card was used online, and keep checking the rest.',
+      )?.then.decision,
+    ).toBe('HOLD');
+  });
+
+  it('drops a lead-in before the condition', () => {
+    const amount = leaf('event.amount', 'gte', 10);
+    for (const lead of [
+      'As long as',
+      'Should',
+      'For any event where',
+      'This applies when',
+    ])
+      expect(
+        when(
+          `${lead} the amount is 10 Taka or more, approve it with no fraud reason and keep checking the rest.`,
+        ),
+      ).toEqual(amount);
+  });
+
+  it('joins a group to its items when the outcome sits between them', () => {
+    expect(
+      when(
+        'Should two things both be true, hold it for the analysts as mule activity and keep checking the rest: the amount is 10 Taka or more; and it is sent by RTGS.',
+      ),
+    ).toEqual({
+      all: [leaf('event.amount', 'gte', 10), leaf('event.rail', 'eq', 'RTGS')],
+    });
+  });
+
+  it('lets a nested group run to the end of the list it is in', () => {
+    expect(
+      when(
+        'If it is not the case that any one of these is true: the amount is 10 Taka or more; the card was used online; the merchant is "M-1", approve it with no fraud reason and keep checking the rest.',
+      ),
+    ).toEqual({
+      not: {
+        any: [
+          leaf('event.amount', 'gte', 10),
+          leaf('event.entry_mode', 'eq', 'ONLINE'),
+          leaf('event.merchant.id', 'eq', 'M-1'),
+        ],
+      },
+    });
+  });
+
+  it('keeps a comma-set phrase inside one condition rather than reading a fragment as an undefined fact', () => {
+    expect(
+      when(
+        'If 3 or more different accounts sent transfers to the same payee account in the 15 minutes before this one, counting this transfer, hold it for the analysts as mule activity and keep checking the rest.',
+      ),
+    ).toEqual(leaf('f.senders_15m', 'gte', 3));
+  });
+
+  it('reads a boolean said as a statement, and an enum value said in plain words', () => {
+    expect(
+      when(
+        'If this login worked, the customer is in the student segment, and the customer is aged 26 to 35, hold it for the analysts as an account takeover and keep checking the rest.',
+      ),
+    ).toEqual({
+      all: [
+        leaf('event.success', 'eq', true),
+        leaf('event.customer.segment', 'eq', 'STUDENT'),
+        leaf('event.customer.age_band', 'eq', '26-35'),
+      ],
+    });
+  });
+
+  it("a beneficiary add of any payee is not this payee's (undefined)", () => {
+    expect(
+      when(
+        "If the customer's latest earlier beneficiary add, whichever payee it saved, was 5 minutes ago or less, hold it for the analysts as a social engineering scam and keep checking the rest.",
+      ),
+    ).toEqual(leaf(UNKNOWN, 'lte', 5));
   });
 });

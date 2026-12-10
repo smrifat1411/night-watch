@@ -44,13 +44,21 @@ const REASONS: Record<string, Reason> = {
   'dormant reactivation': 'DORMANT_REACTIVATION',
 };
 const DECISION =
-  /\b(approve|hold|decline) (?:it|this(?: one| payment| event)?|the (?:payment|transfer|event))\b(?: for (?:the )?analysts?)?/;
+  /\b(?:(approve|hold|decline) (?:it|this(?: one| payment| event)?|the (?:payment|transfer|event))|put (?:it|this|the payment) on (hold)|(?:it )?(?:should|must|will|is to) be (approved|held|declined))\b(?: for (?:the )?analysts?)?/;
+const DECISIONS: Record<string, Decision> = {
+  a: 'APPROVE',
+  h: 'HOLD',
+  d: 'DECLINE',
+};
 const REASON =
-  /\b(?:as (?:an? )?(account takeover|mule activity|social engineering scam|card testing|dormant reactivation)|(?:with|for) no fraud reason)\b/;
-const FREEZE = /\bfreeze (?:the|their|this) account\b/;
+  /\b(?:as (?:an? )?(account takeover|mule activity|social engineering scam|card testing|dormant reactivation)|(?:(?:with|for|giving|and give)\s+)?no fraud reason)\b/;
+const FREEZE = /\bfreez(?:e|ing) (?:the|their|this) account\b/;
 const STOP = /\b(?:don't|do not) check any (?:further|more) rules\b/;
 const CONTINUE = /\bkeep checking the rest(?: of the rules)?\b/;
-const GLUE = String.raw`(?:[\s.,;:]|\b(?:and|then|once that matches|once it matches|after that|in that case|if so)\b)`;
+const GLUE = String.raw`(?:[\s.,;:]|\b(?:and|but|then|once (?:that|it) matches|after that|in that case|if so|when you see (?:both|all|them|that|it)|(?:you|it) should)\b)`;
+/** How a condition may be introduced: "If …", "Should …", "As long as …", "This applies when …". */
+const LEAD_IN =
+  /^(?:(?:this|it) applies |only )?(?:if|when|whenever|as long as|provided(?: that)?|in case|should|for (?:every|each|any) (?:event|payment|transfer) (?:where|in which)|check whether|watch for)\b\s*/;
 
 const TYPE_NOUN = String.raw`(?:an? )?(?:outgoing payment|transfer|mfs cash-out|card payment|bill payment|login|sim swap|device change|password reset|beneficiary add|salary credit|incoming remittance|analyst verdict)s?`;
 const TYPE_LIST = new RegExp(
@@ -72,6 +80,9 @@ const COUNT = String.raw`(?:two|three|four|five|six|seven|eight|nine|ten|\d+)`;
 const GROUP = new RegExp(
   String.raw`^(?:(?:all|any|any one|each|either|both|one or more) of (?:these|the following|(?:the )?${COUNT} things)|(?:the )?${COUNT} things|the following)\b`,
 );
+const NESTED_GROUP = new RegExp(
+  String.raw`(?:^|\b(?:or|and|either|both|that)\s+|[,;:]\s*)(?:(?:all|any|any one|each|one or more) of (?:these|the following|(?:the )?${COUNT} things)|(?:the )?${COUNT} things)\b[^:.]*[:.]`,
+);
 const STRUCTURE =
   /^(?:both|either|it(?: is|'s) not the case|(?:all|any|any one|none) of)\b/;
 const BOUND =
@@ -85,6 +96,13 @@ const BOUND_OPS: Record<string, Op> = {
   '⊖': 'lte',
 };
 const UNITS = String.raw`((?: (?:taka|minutes?|days?|hours?))*(?: ago)?)`;
+
+const BOOLEANS = [
+  'event.success',
+  'counterparty.is_new',
+  'counterparty.confirmed_fraud',
+  'txn.geo_is_home',
+];
 
 /** Whole-leaf statements with no comparison word (Q-13). */
 const STATEMENTS: [RegExp, string][] = [
@@ -112,10 +130,11 @@ const SPECIFIC: [RegExp, string][] = [
     'counterparty.first_seen_days',
   ],
   [
-    /^(?!.*\bin this event\b).*(?:\badded\b.*\bbeneficiary\b|\bbeneficiary add)/,
+    /^(?!.*\bin this event\b)(?=.*\b(?:this|the|same) payee\b).*(?:\badded\b.*\bbeneficiary\b|\bbeneficiary add)/,
     'counterparty.mins_since_beneficiary_add',
   ],
   [/\bfraudster\b/, 'counterparty.confirmed_fraud'],
+  [/\banalysts? (?:found|judged|ruled|decided)\b/, 'event.verdict'],
   [
     /\bsequence number\b|\bverdict (?:concerns|is about|refers to)\b/,
     'event.ref_seq',
@@ -124,7 +143,7 @@ const SPECIFIC: [RegExp, string][] = [
 
 /** Words that only a feature (a value over the night's history) uses. */
 const FEATURE_CUE =
-  /\bin the (?:last )?\d+ minutes\b|\b(?:latest|earlier|already|previous|most recent|total|sum|largest|biggest|highest|maximum|swapped|failed|logged in|minutes)\b|\bnumber of different\b|\b(?:transfers|logins|cash-outs|card payments|bill payments|outgoing payments?)\b/;
+  /\b(?:in|during) the (?:last )?\d+ minutes\b|\b(?:latest|earlier|already|previous|most recent|total|sum|largest|biggest|highest|maximum|swapped|failed|logged in|minutes)\b|\bnumber of different\b|\b(?:transfers|logins|cash-outs|card payments|bill payments|outgoing payments?)\b/;
 
 /** Event fields and the remaining built-ins, most specific first. Bare nouns match only the whole subject. */
 const FIELDS: [RegExp, string][] = [
@@ -213,15 +232,21 @@ export function parseText(text: string): Rule | null {
     .replace(/\s+/g, ' ')
     .toLowerCase()
     .replace(/\baged 60 or more\b/g, 'aged 60+') // RL §1.7: "aged 60 or more" names the band "60+"
+    .replace(/\baged (\d+) to (\d+)\b/g, 'aged $1-$2')
+    .replace(/ is in the ([a-z ]+?) segment\b/g, "'s segment is $1")
+    .replace(
+      /\bsent (?:on|over|via|through|by) the (npsb|beftn|rtgs|internal) rail\b/g,
+      'sent by $1',
+    )
     .replace(/ or more\b/g, ' ⊕')
     .replace(/ or less\b/g, ' ⊖')
     .replace(/\bmissing or null\b/g, 'missing_or_null')
     .replace(/\bcity or district\b/g, 'city/district')
     .replace(TYPE_LIST, (m) => m.replace(/,? (?:or|and) |, /g, '/'));
 
-  const decision = DECISION.exec(s)?.[1];
+  const verb = DECISION.exec(s);
   const reason = REASON.exec(s);
-  if (!decision || !reason) return null;
+  if (!verb || !reason) return null;
   const outcome = new RegExp(
     [DECISION, REASON, FREEZE, STOP, CONTINUE].map((r) => r.source).join('|'),
     'g',
@@ -229,10 +254,18 @@ export function parseText(text: string): Rule | null {
   const condition = s
     .replace(outcome, '\0')
     .split('\0')
-    .map((part) => part.replace(new RegExp(`^${GLUE}+|${GLUE}+$`, 'g'), ''))
+    .map((part) => {
+      let p = part.replace(new RegExp(`^${GLUE}+|${GLUE}+$`, 'g'), '');
+      while (LEAD_IN.test(p)) p = p.replace(LEAD_IN, '');
+      return p;
+    })
     .filter(Boolean)
-    .join(', and ')
-    .replace(/^(?:if|when|whenever)\b\s*/, '');
+    // "Should three things all be true, decline it …: A; B; C" puts the outcome between a group and its items.
+    .reduce((acc, p) =>
+      GROUP.test(acc) && acc.search(/[:.](?:\s|$)/) < 0
+        ? `${acc}: ${p}`
+        : `${acc}, and ${p}`,
+    );
 
   const cond = new Map<string, Condition | null>();
   const items = new Map<string, Condition | null>();
@@ -286,7 +319,10 @@ export function parseText(text: string): Rule | null {
     return list && (kind === 'all' ? { all: list } : { any: list });
   }
 
-  /** Splits a spoken list into conditions; picks the finest split whose every item reads as a condition. */
+  /**
+   * Splits a spoken list into conditions. Of the splits whose every item reads as a condition, takes the one with
+   * the fewest undefined facts (a stray fragment of a phrase reads as an undefined one), then the finest.
+   */
   function splitList(
     t: string,
     kind: 'all' | 'any',
@@ -299,25 +335,33 @@ export function parseText(text: string): Rule | null {
     const ps = pieces(t, sep);
     const n = ps.length;
     const text = (i: number, j: number) => t.slice(ps[i][0], ps[j - 1][1]);
-    const memo = new Map<string, Condition[] | null>();
-    const solve = (i: number, k?: number): Condition[] | null => {
-      if (i === n) return k === undefined || k === 0 ? [] : null;
+    type Split = { items: Condition[]; unknown: number } | null;
+    const memo = new Map<string, Split>();
+    const solve = (i: number, k?: number): Split => {
+      if (i === n)
+        return k === undefined || k === 0 ? { items: [], unknown: 0 } : null;
       if (k === 0) return null;
       const key = `${i}/${k}`;
       if (memo.has(key)) return memo.get(key)!;
-      let best: Condition[] | null = null;
-      for (let j = i + 1; j <= n && !(k !== undefined && best); j++) {
+      let best: Split = null;
+      for (let j = i + 1; j <= n; j++) {
         const item = parseItem(text(i, j));
-        if (!item || (j < n && parseGroup(clean(text(i, j))) !== undefined))
-          continue; // a nested group runs to the end
+        if (!item || (j < n && NESTED_GROUP.test(clean(text(i, j))))) continue; // a nested group runs to the end
         const rest = solve(j, k === undefined ? undefined : k - 1);
-        if (rest && (!best || rest.length + 1 > best.length))
-          best = [item, ...rest];
+        if (!rest) continue;
+        const unknown = unknowns(item) + rest.unknown;
+        if (
+          !best ||
+          unknown < best.unknown ||
+          (unknown === best.unknown &&
+            rest.items.length + 1 > best.items.length)
+        )
+          best = { items: [item, ...rest.items], unknown };
       }
       memo.set(key, best);
       return best;
     };
-    return (count && solve(0, count)) || solve(0);
+    return ((count && solve(0, count)) || solve(0))?.items ?? null;
   }
 
   function parseItem(raw: string): Condition | null {
@@ -367,11 +411,11 @@ export function parseText(text: string): Rule | null {
     let m: RegExpExecArray | null;
     if ((m = /^(.+?) (?:is )?(one|none) of an empty list\b/.exec(t)))
       return make(m[1], m[2] === 'one' ? 'in' : 'not_in', []);
-    if ((m = /^(.+?) contains any of an empty list\b/.exec(t)))
+    if ((m = /^(.+?) contains? any of an empty list\b/.exec(t)))
       return make(m[1], 'contains_any', []);
     if (
       (m =
-        /^(.+?) (?:is )?(one|none) of (?:these|the following)(?: values)?:? (.+)$/.exec(
+        /^(.+?) (?:is )?(one|none) of(?: these| the following)?(?: values)?:? (.+)$/.exec(
           t,
         ))
     ) {
@@ -380,7 +424,7 @@ export function parseText(text: string): Rule | null {
     }
     if (
       (m =
-        /^(.+?) contains any of (?:these|the following)(?:,? ignoring case)?:? (.+)$/.exec(
+        /^(.+?) contains? any of(?: these| the following)?(?:,? ignoring case)?:? (.+)$/.exec(
           t,
         ))
     ) {
@@ -439,8 +483,14 @@ export function parseText(text: string): Rule | null {
         at = m.index;
       }
     }
+    if (at < 0) {
+      const fact = resolve(t);
+      return fact && BOOLEANS.includes(fact)
+        ? { fact, op: 'eq', value: true }
+        : null;
+    }
     let rest = t.slice(0, at).trim();
-    if (at < 0 || !rest) return null;
+    if (!rest) return null;
     let op: Op = 'eq';
     const c =
       /\s+(is not equal to|is something other than|is equal to|equals|is|was|are)$/.exec(
@@ -498,12 +548,12 @@ export function parseText(text: string): Rule | null {
     return out;
   }
 
-  const when = parseCond(condition);
+  const when = condition === undefined ? null : parseCond(condition);
   if (!when) return null;
   return {
     when,
     then: {
-      decision: decision.toUpperCase() as Decision,
+      decision: DECISIONS[(verb[1] ?? verb[2] ?? verb[3])[0]],
       reason: reason[1] ? REASONS[reason[1]] : 'NONE',
       freeze: FREEZE.test(s),
     },
@@ -525,6 +575,12 @@ function pieces(t: string, sep: RegExp): [number, number][] {
   return out;
 }
 
+function unknowns(c: Condition): number {
+  if ('fact' in c) return c.fact === UNKNOWN ? 1 : 0;
+  if ('not' in c) return unknowns(c.not);
+  return ('all' in c ? c.all : c.any).reduce((sum, x) => sum + unknowns(x), 0);
+}
+
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
 /**
@@ -541,7 +597,7 @@ function resolve(raw: string): string | null {
   const outside = s.replace(/\([^)]*\)/g, '');
   if (
     !/[a-z]{2}/.test(outside) ||
-    /⟦|;|\b(?:and|or|ignoring case)\b|(?:^|,\s*)which\b/.test(outside)
+    /⟦|;|\b(?:and|ignoring case)\b|(?:^|,\s*)which\b/.test(outside)
   )
     return null;
   for (const [re, keyword] of SPECIFIC) if (re.test(s)) return keyword;
@@ -555,10 +611,13 @@ function resolve(raw: string): string | null {
 function feature(phrase: string): string | undefined {
   let s = phrase;
   let window: number | undefined;
-  s = s.replace(/\bin the (?:last )?(\d+) minutes\b/, (_, n: string) => {
-    window = Number(n);
-    return ' ';
-  });
+  s = s.replace(
+    /\b(?:in|during) the (?:last )?(\d+) minutes\b/,
+    (_, n: string) => {
+      window = Number(n);
+      return ' ';
+    },
+  );
   const inc =
     /\b(?:not counting|excluding|not including) this\b|\bdoes not count\b/.test(
       s,
@@ -572,7 +631,7 @@ function feature(phrase: string): string | undefined {
 
   let agg: Agg | undefined;
   const distinct =
-    /\b(?:number of|how many) different (sending accounts?|accounts?|senders?|payers?|customers?|people|devices?|(?:mfs )?agents?)\b/.exec(
+    /\b(?:(?:number of|how many) )?different (sending accounts?|accounts?|senders?|payers?|customers?|people|devices?|(?:mfs )?agents?)\b/.exec(
       s,
     );
   if (distinct) {
@@ -592,7 +651,8 @@ function feature(phrase: string): string | undefined {
   if (newPayee.test(s)) {
     filter = 'new_payee';
     s = s.replace(newPayee, ' ');
-  } else if (/\b(?:failed|unsuccessful)\b/.test(s)) filter = 'failed';
+  } else if (/\bor not\b/.test(s)) filter = undefined;
+  else if (/\b(?:failed|unsuccessful)\b/.test(s)) filter = 'failed';
   else if (/\b(?:successful(?:ly)?|worked|succeeded)\b/.test(s))
     filter = 'succeeded';
 
@@ -642,7 +702,7 @@ function feature(phrase: string): string | undefined {
       ? 'max'
       : /\bmemo\b/.test(s)
         ? 'latest:memo'
-        : /\bmethod\b/.test(s)
+        : /\bmethod\b|\bdone (?:by|through|via)\b/.test(s)
           ? 'latest:method'
           : /\bnew device\b/.test(s)
             ? 'latest:new_device_id'
